@@ -1,4 +1,8 @@
-use std::{panic::catch_unwind, slice};
+use std::{io::Cursor, panic::catch_unwind, slice};
+
+#[cfg(feature = "sena-engine")]
+mod pal;
+mod tlg;
 
 type ImageSink = unsafe extern "C" fn(*const u8, usize, u32, u32);
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -27,9 +31,9 @@ pub unsafe extern "C" fn art3m1s_cover_decode_v1(
             #[cfg(feature = "siglus-engine")]
             2 => siglus(input),
             #[cfg(feature = "sena-engine")]
-            3 => pal_vm::image::decode_image(input)
-                .ok()
-                .map(|image| (image.width, image.height, image.rgba)),
+            3 => pal::decode(input, None),
+            4 => tlg::decode(input),
+            5 => decode_tga(input),
             _ => None,
         }
     })
@@ -37,11 +41,34 @@ pub unsafe extern "C" fn art3m1s_cover_decode_v1(
     .flatten() else {
         return 0;
     };
+    emit(sink, width, height, &pixels)
+}
+
+fn emit(sink: ImageSink, width: u32, height: u32, pixels: &[u8]) -> i32 {
     if pixels.is_empty() || pixels.len() > MAX_BYTES {
         return 0;
     }
     unsafe { sink(pixels.as_ptr(), pixels.len(), width, height) };
     1
+}
+
+fn rgba_len(width: u32, height: u32) -> Option<usize> {
+    let len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    (len != 0 && len <= MAX_BYTES).then_some(len)
+}
+
+fn decode_tga(input: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(input), image::ImageFormat::Tga);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(MAX_BYTES as u64);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    rgba_len(image.width(), image.height())?;
+    Some((image.width(), image.height(), image.into_rgba8().into_raw()))
 }
 
 #[cfg(feature = "siglus-engine")]

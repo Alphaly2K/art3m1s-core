@@ -238,6 +238,7 @@ dependencies = [
  "glam 0.30.10",
  "glow 0.16.0",
  "image 0.25.10",
+ "libtlg-rs",
  "ndk-context",
  "objc2",
  "pal-asset",
@@ -2180,6 +2181,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libtlg-rs"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b883f65f96786fd8f81eb016f0d8208348690ec6965d903737f189b12fafed1"
+dependencies = [
+ "lazy_static",
+ "overf",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2749,6 +2760,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "overf"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "791d6b8930fc4283c2e167f9ed3a42bbd2bf5560ecae81222c0cdce76de09bd8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

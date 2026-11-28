@@ -36,8 +36,9 @@ flate2 = { version = "1", optional = true }
 glam = "0.30"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# GPU texture asset decoding (PNG only).
-image = { version = "0.25", default-features = false, features = ["png"] }
+# GPU texture and cover image decoding.
+image = { version = "0.25", default-features = false, features = ["png", "tga"] }
+libtlg-rs = { version = "=0.2.4", optional = true }
 # 字体光栅化（字形渲染子系统）
 ab_glyph = "0.2"
 
@@ -55,6 +56,7 @@ default = ["gl-backend"]
 host-abi-v2 = []
 katze-model-host = ["dep:flate2", "dep:objc2"]
 legacy = [
+    "dep:libtlg-rs",
     "dep:art3m1s-native-render",
     "dep:pfs-upk-rust",
     "dep:art3m1s-media",
