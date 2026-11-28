@@ -11,6 +11,9 @@
 ))]
 pub mod api;
 
+#[cfg(any(feature = "rfvp-engine", feature = "siglus-engine", feature = "sena-engine"))]
+mod cover_images;
+
 #[cfg(any(feature = "rfvp-engine", feature = "krkr-engine"))]
 pub(crate) mod handles;
 
