@@ -599,13 +599,13 @@ Profiler 在线程内异步聚合，约每 500 ms 发布快照，按低频读取
 
 | 主题 | 源码 |
 |---|---|
-| C ABI/事件/全局配置 | [`src/ffi/mod.rs`](../src/ffi/mod.rs)、[`src/ffi/api.rs`](../src/ffi/api.rs) |
+| C ABI/事件/全局配置 | [`src/ffi/artemis/mod.rs`](../src/ffi/artemis/mod.rs)、[`src/ffi/artemis/api.rs`](../src/ffi/artemis/api.rs) |
 | 创建/帧推进/共享提交 | [`src/runtime/mod.rs`](../src/runtime/mod.rs) |
 | 项目/存档 | [`src/runtime/project.rs`](../src/runtime/project.rs)、[`src/runtime/save_io.rs`](../src/runtime/save_io.rs) |
 | 媒体协议/完成 | [`src/host/media.rs`](../src/host/media.rs)、[`src/runtime/media.rs`](../src/runtime/media.rs) |
 | UI/HTTP/对话框 | [`src/runtime/events.rs`](../src/runtime/events.rs)、[`src/runtime/dialog.rs`](../src/runtime/dialog.rs) |
 | 翻译 | [`src/runtime/text.rs`](../src/runtime/text.rs) |
-| RFVP ABI | [`src/ffi/rfvp_api.rs`](../src/ffi/rfvp_api.rs) |
-| KRKR ABI | [`src/ffi/krkr_api.rs`](../src/ffi/krkr_api.rs)、[`crates/art3m1s-krkr/README.md`](../crates/art3m1s-krkr/README.md) |
+| RFVP ABI | [`src/ffi/engines/rfvp.rs`](../src/ffi/engines/rfvp.rs) |
+| KRKR ABI | [`src/ffi/engines/krkr/mod.rs`](../src/ffi/engines/krkr/mod.rs)、[`crates/engines/art3m1s-krkr/README.md`](../crates/engines/art3m1s-krkr/README.md) |
 | 表面导入 | [`crates/art3m1s-render/src/backend/gl/platform.rs`](../crates/art3m1s-render/src/backend/gl/platform.rs) |
 | Profiler | [`src/profiler/mod.rs`](../src/profiler/mod.rs) |

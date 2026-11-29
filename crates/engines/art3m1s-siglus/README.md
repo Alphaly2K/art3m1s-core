@@ -13,20 +13,20 @@ Siglus VM 的 Host 接口。`SiglusAdapter::step` 接收经过的毫秒数并返
 上游 Kira 直接输出声音。基本编译检查：
 
 ```sh
-cargo check --manifest-path crates/art3m1s-siglus/Cargo.toml --lib
+cargo check --manifest-path crates/engines/art3m1s-siglus/Cargo.toml --lib
 ```
 
 macOS 上可用独立 winit 窗口进行交互测试：
 
 ```sh
-cargo run --manifest-path crates/art3m1s-siglus/Cargo.toml \
+cargo run --manifest-path crates/engines/art3m1s-siglus/Cargo.toml \
   --features window --bin siglus_window -- /path/to/Siglus-game
 ```
 
 也可以直接保存 Metal 后端帧：
 
 ```sh
-cargo run --manifest-path crates/art3m1s-siglus/Cargo.toml \
+cargo run --manifest-path crates/engines/art3m1s-siglus/Cargo.toml \
   --features frame-dump --bin siglus_frame_dump -- \
   /path/to/Siglus-game /tmp/siglus-frame.png 850
 ```

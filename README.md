@@ -32,27 +32,26 @@ Host 负责。
 
 ```text
 src/
-  ffi/                Art3m1s、RFVP、KRKR 版本化 C ABI facade
-  runtime/            Artemis 运行时、输入、媒体和帧推进
-  compositor/         图层树、转场、动画和 DrawList 构建
-  host/               事件、资源、媒体和日志边界
-  render_pipeline/    共享渲染契约的 core 侧组合层
-  profiler/           性能采样和快照
+  ffi/
+    artemis/          Artemis v1 C ABI
+    engines/          Katze、KRKR、RFVP、Sena、Siglus 的 C ABI 实现
+    support/          共享封面解码、句柄管理与 PCM 输出
+  host/               Artemis 宿主协议及文件、事件和媒体边界
+  runtime/            Artemis 运行时与帧推进
+  compositor/         Artemis 图层、转场与合成
 crates/
-  art3m1s-log/        独立日志 crate
-  art3m1s-media/      独立媒体/FFmpeg 边界
-  art3m1s-render/     共享 DrawList、GPU backend、surface、shader 和 post-process
-  art3m1s-rfvp/       RFVP adapter 与 host-runtime
-  art3m1s-siglus/     Siglus VM 到 art3m1s-render 的兼容接口（实验）
-  art3m1s-krkr/       Kirikiri/KRKR adapter、版本化 ABI 和原生 smoke host
-  asb-interpreter/    ASB/AST/IET 解释器与 Lua 桥
-  art3m1s-emote/      内置 E-Mote 后端
-  pf8/                PFS 归档库（vendored 自 sakarie9/pfs-rs，MIT；
-                      本地扩展见 crates/pf8/VENDORED.md）
-  pfs-upk-rust/       PFS 的 C ABI 封装（产物即 libpfs_upk）
-tools/game-probes/    兼容性探针
-tests/                集成与兼容性测试
-doc/                  宿主接入指南与 FFI 参考
+  engines/            KRKR、RFVP、Siglus 适配 crate
+  artemis-core/       独立 Artemis v2 Core 构建入口
+  artemis-*-host/     Artemis v2 的宿主渲染、媒体和着色器适配
+  art3m1s-render/     共享渲染库
+  art3m1s-emote/      E-Mote PSB 后端
+  art3m1s-log/        共享日志库
+  art3m1s-media/      媒体解码与 FFmpeg
+  asb-interpreter/    Artemis 脚本解释器与 Luau 桥接
+  pf8/                PFS 归档库
+  pfs-upk-rust/       PFS C ABI（libpfs_upk）
+doc/                  宿主接入指南与 ABI 参考
+tools/                宿主绑定、smoke 测试和兼容性探针
 ```
 
 ## 构建与测试
@@ -74,21 +73,21 @@ KRKR 的当前构建层次如下：
 ```bash
 # core ABI/bootstrap 检查；native shim 返回 unsupported，不能运行游戏
 cargo test --locked --offline \
-  --manifest-path crates/art3m1s-krkr/Cargo.toml \
+  --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --features native-bootstrap
 
 # macOS 上游真实 runtime smoke；需要已准备的 KRKRSDL3 source/build checkout
 VCPKG_ROOT=/path/to/vcpkg \
 KRKRSDL3_SOURCE_DIR=/path/to/krkrsdl3 \
 KRKRSDL3_BUILD_DIR=/path/to/krkrsdl3_build \
-cargo build --manifest-path crates/art3m1s-krkr/Cargo.toml \
+cargo build --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --features native-upstream-smoke \
   --bin krkr_upstream_smoke
 ```
 
 上游 revision、CMake 前置条件和 smoke 运行参数见
-[crates/art3m1s-krkr/README.md](crates/art3m1s-krkr/README.md) 与
-[crates/art3m1s-krkr/UPSTREAM.md](crates/art3m1s-krkr/UPSTREAM.md)。`native-upstream-smoke`
+[crates/engines/art3m1s-krkr/README.md](crates/engines/art3m1s-krkr/README.md) 与
+[crates/engines/art3m1s-krkr/UPSTREAM.md](crates/engines/art3m1s-krkr/UPSTREAM.md)。`native-upstream-smoke`
 用于单机无窗口探针。生产宿主的 macOS、Windows、Linux、Android 和原生 SwiftUI iOS
 构建均须显式提供 `KRKRSDL3_SOURCE_DIR`、`KRKRSDL3_BUILD_DIR`、`VCPKG_ROOT` 并使用
 `--krkr`，以防误把 bootstrap 当成真实引擎。任意 Windows `.dll`/`.tpm` 插件和真实
@@ -132,7 +131,7 @@ v2 C ABI 尚未发布；RFVP、KRKR、Siglus 不在本轮重构范围内。
 可保持各自许可。例外：`crates/pf8` 保留上游
 [MIT 许可](crates/pf8/LICENSE)。
 
-`crates/art3m1s-krkr` 的上游 KRKRSDL3 代码不属于 MPL-2.0；其 pin、许可证和附加条款见
-[THIRD_PARTY_NOTICES.md](crates/art3m1s-krkr/THIRD_PARTY_NOTICES.md)。若分发基于
+`crates/engines/art3m1s-krkr` 的上游 KRKRSDL3 代码不属于 MPL-2.0；其 pin、许可证和附加条款见
+[THIRD_PARTY_NOTICES.md](crates/engines/art3m1s-krkr/THIRD_PARTY_NOTICES.md)。若分发基于
 KRKRSDL3 修改版的商业游戏移植二进制，必须按其条款公开相应修改源码并保留上游版权和
 许可证文本。

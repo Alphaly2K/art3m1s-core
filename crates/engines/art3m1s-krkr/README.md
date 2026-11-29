@@ -19,7 +19,7 @@ render-host vtable and owns the `art3m1s-render` backend and native surface.
 Run the isolated tests with:
 
 ```sh
-cargo test --manifest-path crates/art3m1s-krkr/Cargo.toml
+cargo test --manifest-path crates/engines/art3m1s-krkr/Cargo.toml
 ```
 
 The `native-bootstrap` feature builds a small C++ shared library that exports
@@ -27,7 +27,7 @@ the versioned ABI with unsupported stubs. It exists only to verify C/Rust
 layout, symbol visibility, and dynamic linking:
 
 ```sh
-cargo test --manifest-path crates/art3m1s-krkr/Cargo.toml \
+cargo test --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --features native-bootstrap
 ```
 
@@ -43,11 +43,11 @@ RGBA frame:
 VCPKG_ROOT=/path/to/vcpkg \
 KRKRSDL3_SOURCE_DIR=/path/to/krkrsdl3 \
 KRKRSDL3_BUILD_DIR=/path/to/krkrsdl3_build \
-cargo build --manifest-path crates/art3m1s-krkr/Cargo.toml \
+cargo build --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --features native-upstream-smoke \
   --bin krkr_upstream_smoke
 
-cargo run --manifest-path crates/art3m1s-krkr/Cargo.toml \
+cargo run --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --features native-upstream-smoke \
   --bin krkr_upstream_smoke -- \
   /path/to/game/data.xp3 120 /tmp/krkr.ppm
@@ -58,7 +58,7 @@ specific frame. The smoke host sends a move plus pointer-down on `frame`, then
 a pointer-up on the following frame:
 
 ```sh
-cargo run --manifest-path crates/art3m1s-krkr/Cargo.toml \
+cargo run --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --features native-upstream-smoke \
   --bin krkr_upstream_smoke -- \
   /path/to/game/data.xp3 120 /tmp/krkr-after-click.ppm \

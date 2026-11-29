@@ -1,8 +1,8 @@
 # C FFI 参考
 
-本文件对应当前 [`src/ffi/api.rs`](../src/ffi/api.rs)、
-[`src/ffi/rfvp_api.rs`](../src/ffi/rfvp_api.rs) 和
-[`src/ffi/krkr_api.rs`](../src/ffi/krkr_api.rs) 的三张版本化 ABI。
+本文件对应当前 [`src/ffi/artemis/api.rs`](../src/ffi/artemis/api.rs)、
+[`src/ffi/engines/rfvp.rs`](../src/ffi/engines/rfvp.rs) 和
+[`src/ffi/engines/krkr/mod.rs`](../src/ffi/engines/krkr/mod.rs) 的三张版本化 ABI。
 
 core 的主要入口是：
 

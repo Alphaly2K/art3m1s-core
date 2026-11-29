@@ -7,7 +7,7 @@
 //! length payloads.
 //!
 //! Public runtime handles are generational handles resolved through
-//! [`crate::ffi::handles::LockedHandleTable`]: stale, foreign, or
+//! [`crate::ffi::support::handles::LockedHandleTable`]: stale, foreign, or
 //! double-destroyed handles fail with `ART3M1S_KRKR_STATUS_INVALID_HANDLE`
 //! instead of dereferencing raw pointer bits, and facade calls serialize on
 //! the table lock rather than aliasing runtime state across threads.
@@ -33,8 +33,9 @@ use art3m1s_krkr::protocol::{
 };
 use art3m1s_krkr::render_host::set_native_render_host;
 
-use crate::ffi::handles::LockedHandleTable;
-use crate::ffi::krkr_renderer::KrkrRenderer;
+use crate::ffi::support::handles::LockedHandleTable;
+mod renderer;
+use renderer::KrkrRenderer;
 
 static NATIVE_API: OnceLock<Result<&'static Art3M1sKrkrApiV1, KrkrAbiError>> = OnceLock::new();
 

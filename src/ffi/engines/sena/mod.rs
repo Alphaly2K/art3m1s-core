@@ -116,7 +116,7 @@ struct Runtime {
     engine: Engine,
     scene: Option<FrameScene>,
     presenter: Option<Presenter>,
-    device: Option<super::pcm_output::Output>,
+    device: Option<crate::ffi::support::pcm_output::Output>,
 }
 
 thread_local! {
@@ -370,7 +370,7 @@ unsafe extern "C" fn last_error(out: *mut u8, capacity: usize) -> usize {
 extern "C" fn device_audio(id: u64, action: u32) -> i32 {
     with_runtime(id, |rt| {
         match action {
-            0 if rt.device.is_none() => match super::pcm_output::Output::start() {
+            0 if rt.device.is_none() => match crate::ffi::support::pcm_output::Output::start() {
                 Ok(device) => rt.device = Some(device),
                 Err(error) => return failure(error),
             },

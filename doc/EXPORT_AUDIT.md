@@ -23,9 +23,9 @@ GPU 执行、平台表面、媒体、UI 和诊断。Rust 公共模块又公开�
 
 | 层次 | 源码事实 | 重构意义 |
 |---|---|---|
-| Artemis 动态查询入口 | `src/ffi/api.rs` 只有 `art3m1s_get_api_v1` 带 `no_mangle` | 已收敛查询入口；不应声称仍有 85 个 Artemis 平铺动态符号 |
+| Artemis 动态查询入口 | `src/ffi/artemis/api.rs` 只有 `art3m1s_get_api_v1` 带 `no_mangle` | 已收敛查询入口；不应声称仍有 85 个 Artemis 平铺动态符号 |
 | v1 函数表 | 3 个头字段，59 个函数指针槽；`runtime_set_runtime_media_enabled` 在未启用 `ffmpeg` 时为空 | Host 要理解的实际 ABI 仍很大 |
-| C 调用约定实现 | `src/ffi/mod.rs`、`src/host/events.rs`、`src/host/files.rs` 共 85 个 `pub unsafe extern "C" fn` | `extern "C"` 不等于动态导出；其中 26 个未出现在 v1 表里 |
+| C 调用约定实现 | `src/ffi/artemis/mod.rs`、`src/host/events.rs`、`src/host/files.rs` 共 85 个 `pub unsafe extern "C" fn` | `extern "C"` 不等于动态导出；其中 26 个未出现在 v1 表里 |
 | 其他引擎 | RFVP 1、KRKR 3、Siglus 4 个显式查询入口 | 仅列作边界，不合并、重命名或迁移 |
 | PFS | 依赖 `pfs-upk-rust` 有 9 个 `pfs_*` 的 `no_mangle` 声明 | 是独立归档 API；是否进入 core 最终产物需按具体链接产物检查 |
 | Rust API | 根模块公开 audio/backend/compositor/ffi/host/profiler/render_pipeline/runtime/save/text/video，重导出 emote/media/script/archive 等 | 实现目录与依赖 crate 被当作公共 API；缺少稳定 facade 与内部实现的区分 |
@@ -52,7 +52,7 @@ GPU 执行、平台表面、媒体、UI 和诊断。Rust 公共模块又公开�
 
 证据：`src/runtime/mod.rs::CoreRuntime` 持有 `Box<dyn GpuBackend>`；`create` 调用
 `src/backend/mod.rs::create_backend`；`advance_without_render` 仍执行 `begin_access` 和
-GPU 资源回收。`src/ffi/mod.rs`/`api.rs` 的主运行时 ABI 受图形 feature 门控。
+GPU 资源回收。`src/ffi/artemis/mod.rs`/`api.rs` 的主运行时 ABI 受图形 feature 门控。
 `Cargo.toml` 又按目标 OS 自动启用 `art3m1s-render` 的 Metal/Vulkan，故
 `--no-default-features` 不等价于“无原生 GPU 依赖”。
 
@@ -65,7 +65,7 @@ Host renderer；现有 `art3m1s-render` 可作为 Host 侧复用组件，不能�
 
 证据：`src/host/events.rs::ACTIVE_HOST_EVENTS` 路由到最近启用的队列，事件头不含
 runtime/session 身份；`src/host/files.rs::DEFAULT_RESOURCES` 提供默认资源；
-`src/ffi/mod.rs` 的 debug、脚本日志配置、覆盖字体等是进程全局状态。
+`src/ffi/artemis/mod.rs` 的 debug、脚本日志配置、覆盖字体等是进程全局状态。
 `src/runtime/callbacks.rs` 的 surface cache 也需要纳入会话化检查。
 
 影响：两实例同时运行或加载探针与主游戏交错时，输出和配置存在串会话风险。新接口所有
@@ -123,7 +123,7 @@ Lua 标准库/宿主库中可访问的 IO、os、时间入口也必须单独审�
 
 ### A9：文档、注释和生产 Host 存在漂移（中）
 
-- `src/ffi/api.rs` 开头仍写平铺符号暂时保留，`src/ffi/mod.rs` 则说明它们不再动态导出。
+- `src/ffi/artemis/api.rs` 开头仍写平铺符号暂时保留，`src/ffi/artemis/mod.rs` 则说明它们不再动态导出。
 - README 和 HOST_INTEGRATION 写默认包含 RFVP/KRKR；实际 Cargo metadata 的 default 只有
   `gl-backend`。本轮不改其他引擎 feature，后续另做事实校正。
 - FFI_REFERENCE 仍把 backend=0 描述成 CGL，实际工厂选择平台默认 Metal/Vulkan 并可回退 GL。

@@ -1,11 +1,11 @@
 //! Versioned RFVP engine ABI exposed by the Art3m1s core library.
 //!
-//! This table is separate from [`super::api::Art3m1sApiV1`]. RFVP keeps its
+//! This table is separate from [`crate::ffi::api::Art3m1sApiV1`]. RFVP keeps its
 //! own runtime/resources/frame handles, but rendering and presentation stay
 //! inside `art3m1s-rfvp` and the shared `art3m1s-render` backend.
 //!
 //! Runtime handles are generational handles resolved through
-//! [`super::handles::LockedHandleTable`]: stale, foreign, or double-destroyed
+//! [`crate::ffi::support::handles::LockedHandleTable`]: stale, foreign, or double-destroyed
 //! handles fail with `ART3M1S_RFVP_STATUS_INVALID_HANDLE` instead of
 //! dereferencing raw pointer bits, and facade calls serialize on the table
 //! lock rather than aliasing runtime state across threads.
@@ -38,7 +38,7 @@ pub use art3m1s_rfvp::ffi_v2::input::{
 };
 
 use crate::backend::BackendSelection;
-use crate::ffi::handles::LockedHandleTable;
+use crate::ffi::support::handles::LockedHandleTable;
 
 pub const ART3M1S_RFVP_API_ABI_VERSION: u32 = 1;
 pub const ART3M1S_RFVP_API_ABI_MAGIC: u64 = 0x3156_4652_4d33_4152; // "RA3MRFV1"

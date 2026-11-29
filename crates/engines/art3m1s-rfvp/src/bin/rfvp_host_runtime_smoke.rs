@@ -7,7 +7,7 @@ use art3m1s_rfvp::{RfvpHostRuntime, RfvpNls, RfvpPointerButton};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let game_root = args.next().map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../rfvp/win95_painter_demo")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../rfvp/win95_painter_demo")
     });
     let output = args
         .next()

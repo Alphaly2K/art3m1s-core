@@ -16,7 +16,7 @@ use rfvp::subsystem::resources::thread_manager::ThreadManager;
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let game_root = args.next().map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../rfvp/win95_painter_demo")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../rfvp/win95_painter_demo")
     });
     let game_root = game_root
         .to_str()

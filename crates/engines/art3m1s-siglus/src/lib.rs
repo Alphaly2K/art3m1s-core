@@ -750,7 +750,7 @@ mod tests {
     fn siglus_emote_objects_defer_texture_rendering_in_stage_order() {
         use siglus_scene_vm::emote::SiglusEmoteRuntime;
 
-        let psb = include_bytes!("../../../src/host/script_io/fixtures/emote-bgra-red.psb");
+        let psb = include_bytes!("../../../../src/host/script_io/fixtures/emote-bgra-red.psb");
         let player = SiglusEmoteRuntime::from_psb_bytes(psb, None).unwrap();
         let packet = player.packet(8, 8, 0, 0, true);
         let images = ImageManager::new(PathBuf::from("siglus-emote-frame-test"));

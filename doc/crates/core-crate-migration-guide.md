@@ -35,8 +35,8 @@
 
 以下约束优先级高于“尽快删除重复代码”：
 
-1. FFI 已经拆分为 `src/ffi/mod.rs`、`src/ffi/api.rs`、`src/ffi/rfvp_api.rs` 和
-   `src/ffi/krkr_api.rs`。迁移 agent 默认不得修改这些导出 ABI 定义；需要改 ABI 时
+1. FFI 已经拆分为 `src/ffi/artemis/mod.rs`、`src/ffi/artemis/api.rs`、`src/ffi/engines/rfvp.rs` 和
+   `src/ffi/engines/krkr/mod.rs`。迁移 agent 默认不得修改这些导出 ABI 定义；需要改 ABI 时
    必须先完成版本和所有权设计。
 2. 如果日志宏或其他迁移必须修改 FFI 文件，任务应停在边界处并报告，
    不要私自改 FFI。
@@ -72,8 +72,8 @@ art3m1s-render -> art3m1s-core
 art3m1s-render -> Dart FFI
 art3m1s-log    -> GPU / 解释器 / 宿主文件系统
 art3m1s-media  -> GPU / FFI / 宿主音频设备
-art3m1s-core   -> rfvp（必须经由 art3m1s-rfvp 和 src/ffi/rfvp_api.rs）
-art3m1s-core   -> krkr（必须经由 art3m1s-krkr 和 src/ffi/krkr_api.rs）
+art3m1s-core   -> rfvp（必须经由 art3m1s-rfvp 和 src/ffi/engines/rfvp.rs）
+art3m1s-core   -> krkr（必须经由 art3m1s-krkr 和 src/ffi/engines/krkr/mod.rs）
 ```
 
 ## 4. 当前状态
@@ -96,7 +96,7 @@ art3m1s-core   -> krkr（必须经由 art3m1s-krkr 和 src/ffi/krkr_api.rs）
 | `art3m1s-render` 全 feature 单测 | 44/44，含 GL/Metal/YUV420P |
 | `art3m1s-rfvp` 全 feature 单测 | 7/7 |
 | `art3m1s-rfvp` Clippy | `-D warnings` 通过 |
-| RFVP ABI 单测 | `src/ffi/rfvp_api.rs` 2/2 |
+| RFVP ABI 单测 | `src/ffi/engines/rfvp.rs` 2/2 |
 | RFVP 移动端交叉检查 | `aarch64-apple-ios`、`aarch64-linux-android` 通过 |
 | RFVP 真实游戏 | `/Users/alphaly/847` 运行 1800 帧，进入标题菜单 |
 
@@ -166,7 +166,7 @@ cargo check --locked --offline --no-default-features --features vulkan-backend
 - `art3m1s-log` 只负责记录、过滤和分发。
 - core 保留对 FFI 事件格式的所有权。
 - 同一进程只安装一次 global logger。
-- 不修改 `src/ffi/mod.rs` 里的宏。
+- 不修改 `src/ffi/artemis/mod.rs` 里的宏。
 
 ### 推荐实现
 
@@ -189,7 +189,7 @@ host events/FFI 层。
 ### FFI 边界
 
 当前 `core_info!`、`core_warn!`、`core_debug!`、`core_error!` 定义在
-`src/ffi/mod.rs`。在 FFI 重构未完成前：
+`src/ffi/artemis/mod.rs`。在 FFI 重构未完成前：
 
 - 不修改这些宏。
 - 不让 `art3m1s-log` 知道 Dart ABI。
@@ -438,16 +438,16 @@ rfvp-engine = [
 - Texture、frame、runtime、resource 使用句柄。
 - 像素、顶点、payload、effect data 使用指针加长度。
 - `Sub`、`Mul`、mesh、clip 和 negative rect 行为由 adapter 测试锁定。
-- `src/ffi/rfvp_api.rs` 独立于 `Art3m1sApiV1`；不得把 RFVP 字段塞入现有 ABI 表。
+- `src/ffi/engines/rfvp.rs` 独立于 `Art3m1sApiV1`；不得把 RFVP 字段塞入现有 ABI 表。
 - `engine/` 以外的 Host 代码只能调用跨引擎抽象，不能引用 RFVP 私有类型。
 
 ### smoke
 
 ```sh
-cargo test --manifest-path crates/art3m1s-rfvp/Cargo.toml \
+cargo test --manifest-path crates/engines/art3m1s-rfvp/Cargo.toml \
   --locked --offline --all-targets --all-features
 
-cargo run --manifest-path crates/art3m1s-rfvp/Cargo.toml \
+cargo run --manifest-path crates/engines/art3m1s-rfvp/Cargo.toml \
   --locked --offline --features winit-smoke \
   --bin rfvp_win95_smoke -- <game-root> /tmp/rfvp.png 180 16
 ```
@@ -490,11 +490,11 @@ CARGO_TARGET_DIR=/tmp/art3m1s-render-target cargo test \
   --locked --offline --all-targets --all-features
 
 CARGO_TARGET_DIR=/tmp/art3m1s-rfvp-target cargo test \
-  --manifest-path crates/art3m1s-rfvp/Cargo.toml \
+  --manifest-path crates/engines/art3m1s-rfvp/Cargo.toml \
   --locked --offline --all-targets --all-features
 
 CARGO_TARGET_DIR=/tmp/art3m1s-krkr-target cargo test \
-  --manifest-path crates/art3m1s-krkr/Cargo.toml \
+  --manifest-path crates/engines/art3m1s-krkr/Cargo.toml \
   --locked --offline --features native-bootstrap
 ```
 
@@ -569,8 +569,8 @@ refactor(core): remove duplicated render and media modules
 目标：让 core 消费 art3m1s_render::draw 的 DrawList 和 TextureId
 迁移边界：render pure types only
 允许修改：Cargo.toml、src/render_pipeline/draw.rs、相关 import
-禁止修改：src/ffi/mod.rs、src/ffi/api.rs、src/ffi/rfvp_api.rs、
-          src/ffi/krkr_api.rs、backend implementation
+禁止修改：src/ffi/artemis/mod.rs、src/ffi/artemis/api.rs、src/ffi/engines/rfvp.rs、
+          src/ffi/engines/krkr/mod.rs、backend implementation
 基线提交：core master 79b542b
 完成后的验证命令：cargo test --locked --offline
 必须保留的 ABI：TextureId(u64) 和所有 FFI handle 整数宽度

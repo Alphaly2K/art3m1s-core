@@ -6,8 +6,8 @@
 ```text
 Host
   -> art3m1s_krkr_get_api_v1
-  -> src/ffi/krkr_api.rs
-     -> crates/art3m1s-krkr -> C++ krkr host shim
+  -> src/ffi/engines/krkr/mod.rs
+     -> crates/engines/art3m1s-krkr -> C++ krkr host shim
      <- private render-host vtable
      -> art3m1s-render (Metal / Vulkan / GL)
      -> Host-owned native surface

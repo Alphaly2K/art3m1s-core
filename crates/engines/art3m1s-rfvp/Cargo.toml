@@ -6,12 +6,12 @@ license = "MPL-2.0"
 description = "RFVP draw-command adaptation for the Art3m1s render backend"
 
 [dependencies]
-art3m1s-render = { path = "../art3m1s-render" }
+art3m1s-render = { path = "../../art3m1s-render" }
 anyhow = { version = "1", optional = true }
 glam = "0.30"
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 log = { version = "0.4.20", optional = true, default-features = false, features = ["std"] }
-rfvp = { path = "../../../rfvp/crates/rfvp", default-features = false, features = ["external-renderer"], optional = true }
+rfvp = { path = "../../../../rfvp/crates/rfvp", default-features = false, features = ["external-renderer"], optional = true }
 
 [features]
 default = []

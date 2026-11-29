@@ -45,14 +45,14 @@ impl Queue {
     }
 }
 
-pub(super) struct Output {
+pub(in crate::ffi) struct Output {
     _stream: cpal::Stream,
     queue: Arc<Mutex<Queue>>,
     failed: Arc<AtomicBool>,
 }
 
 impl Output {
-    pub(super) fn start() -> Result<Self, String> {
+    pub(in crate::ffi) fn start() -> Result<Self, String> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or("No audio output device")?;
@@ -103,13 +103,13 @@ impl Output {
         })
     }
 
-    pub(super) fn capacity(&self) -> usize {
+    pub(in crate::ffi) fn capacity(&self) -> usize {
         self.queue
             .lock()
             .map_or(0, |q| CAPACITY.saturating_sub(q.frames.len()))
     }
 
-    pub(super) fn append(&self, samples: &[f32]) {
+    pub(in crate::ffi) fn append(&self, samples: &[f32]) {
         if let Ok(mut queue) = self.queue.lock() {
             let available = CAPACITY.saturating_sub(queue.frames.len());
             for frame in samples.chunks_exact(2).take(available) {
@@ -124,19 +124,19 @@ impl Output {
         }
     }
 
-    pub(super) fn suspend(&self, value: bool) {
+    pub(in crate::ffi) fn suspend(&self, value: bool) {
         if let Ok(mut queue) = self.queue.lock() {
             queue.suspended = value;
         }
     }
 
-    pub(super) fn volume(&self, value: f32) {
+    pub(in crate::ffi) fn volume(&self, value: f32) {
         if let Ok(mut queue) = self.queue.lock() {
             queue.gain = value.clamp(0.0, 1.0);
         }
     }
 
-    pub(super) fn failed(&self) -> bool {
+    pub(in crate::ffi) fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
 }

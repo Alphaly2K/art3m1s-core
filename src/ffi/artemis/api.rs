@@ -1,6 +1,6 @@
 //! Artemis legacy C ABI, queried through `art3m1s_get_api_v1`.
 
-use crate::ffi::{
+use super::{
     art3m1s_probe_caption, art3m1s_runtime_advance_and_present, art3m1s_runtime_advance_and_render,
     art3m1s_runtime_advance_without_render, art3m1s_runtime_backend_capabilities,
     art3m1s_runtime_clear_external_surface, art3m1s_runtime_configure_spatial_upscale,
@@ -202,9 +202,7 @@ static API_V1: Art3m1sApiV1 = Art3m1sApiV1 {
     runtime_destroy: Some(art3m1s_runtime_destroy),
     runtime_set_resources: Some(art3m1s_runtime_set_resources),
     #[cfg(feature = "ffmpeg")]
-    runtime_set_runtime_media_enabled: Some(
-        crate::ffi::art3m1s_runtime_set_runtime_media_enabled_v1,
-    ),
+    runtime_set_runtime_media_enabled: Some(super::art3m1s_runtime_set_runtime_media_enabled_v1),
     #[cfg(not(feature = "ffmpeg"))]
     runtime_set_runtime_media_enabled: None,
     runtime_advance_and_present: Some(art3m1s_runtime_advance_and_present),
@@ -279,7 +277,8 @@ mod tests {
         use std::mem::{align_of, offset_of, size_of};
 
         let inventory: serde_json::Value =
-            serde_json::from_str(include_str!("../../doc/abi/artemis-v1-inventory.json")).unwrap();
+            serde_json::from_str(include_str!("../../../doc/abi/artemis-v1-inventory.json"))
+                .unwrap();
         let slots = inventory["v1_table"]["function_slots_in_order"]
             .as_array()
             .unwrap();
