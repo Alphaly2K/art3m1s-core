@@ -1,5 +1,7 @@
 //! Runtime adapter between RFVP's captured frames and an Art3m1s GPU backend.
 
+#[cfg(feature = "host-runtime")]
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -15,6 +17,9 @@ use rfvp::rendering::external::{
 };
 
 use crate::{AdaptedFrame, AdapterError, DrawListAdapter, HitProxyTable};
+use art3m1s_render::host::{DrawPass, FrameTexture, draw_frame};
+#[cfg(feature = "host-runtime")]
+use art3m1s_render::host::{FramePixels, FrameTextures};
 
 #[derive(Debug)]
 pub enum ExternalRendererError {
@@ -121,13 +126,15 @@ struct FrameCache {
     signature: u64,
     commands: Vec<CommandState>,
     /// RFVP texture handle -> generation at the presented frame.
-    generations: HashMap<u32, u64>,
+    generations: HashMap<TextureId, u64>,
 }
 
 /// Owns RFVP textures and submits captured frames to an Art3m1s backend.
 pub struct ExternalRenderer {
     backend: Box<dyn GpuBackend>,
     adapter: DrawListAdapter,
+    #[cfg(feature = "host-runtime")]
+    replay_textures: FrameTextures,
     textures: HashMap<TextureHandle, CachedTexture>,
     clear_color: [f32; 4],
     frame_cache: Option<FrameCache>,
@@ -139,6 +146,8 @@ impl ExternalRenderer {
         Self {
             backend,
             adapter: DrawListAdapter::new(),
+            #[cfg(feature = "host-runtime")]
+            replay_textures: FrameTextures::default(),
             textures: HashMap::new(),
             clear_color,
             frame_cache: None,
@@ -190,32 +199,13 @@ impl ExternalRenderer {
             self.sync_texture_commands(&frame.texture_commands)?;
         }
 
-        self.render_commands(&frame.frame)
-    }
-
-    #[cfg(feature = "host-runtime")]
-    fn sync_replay_textures(
-        &mut self,
-        frame: &crate::RfvpReplayFrame,
-    ) -> Result<(), ExternalRendererError> {
-        let visible: std::collections::HashSet<_> = frame
+        let adapted = self.adapter.convert_rfvp_frame(&frame.frame)?;
+        let generations = self
             .textures
-            .iter()
-            .map(|texture| texture.handle)
+            .values()
+            .map(|cached| (cached.texture, cached.generation))
             .collect();
-        let unused: Vec<_> = self
-            .textures
-            .keys()
-            .filter(|handle| !visible.contains(handle))
-            .copied()
-            .collect();
-        for handle in unused {
-            self.sync_texture_destroy(RecordedTextureDestroy { handle });
-        }
-        for texture in &frame.textures {
-            self.sync_texture_create(texture)?;
-        }
-        Ok(())
+        self.render_commands(adapted, generations, None)
     }
 
     #[cfg(feature = "host-runtime")]
@@ -223,28 +213,46 @@ impl ExternalRenderer {
         &mut self,
         frame: &crate::RfvpReplayFrame,
     ) -> Result<Option<RfvpRenderResult>, ExternalRendererError> {
-        self.sync_replay_textures(frame)?;
-        self.render_commands(&frame.frame)
+        let mut bindings = crate::TextureBindings::new();
+        let mut generations = HashMap::with_capacity(frame.textures.len());
+        let mut textures = Vec::with_capacity(frame.textures.len());
+        for upload in &frame.textures {
+            let id = TextureId(u64::from(upload.handle.0) + 1);
+            let width = u32::from(upload.desc.width);
+            let height = u32::from(upload.desc.height);
+            bindings.insert(
+                crate::TextureHandle(upload.handle.0),
+                id,
+                TextureInfo { width, height },
+            );
+            generations.insert(id, upload.generation);
+            let pixels = match upload.desc.format {
+                TextureFormat::Rgba8 => FramePixels::Rgba8(Cow::Borrowed(&upload.pixels)),
+                TextureFormat::LumaA8 => FramePixels::LumaAlpha8(&upload.pixels),
+                format => return Err(ExternalRendererError::UnsupportedTextureFormat(format)),
+            };
+            textures.push(FrameTexture {
+                id,
+                extent: Extent2D::new(width, height),
+                revision: (upload.generation != 0).then_some(upload.generation),
+                pixels,
+            });
+        }
+        let adapted = DrawListAdapter::with_bindings(bindings).convert_rfvp_frame(&frame.frame)?;
+        self.render_commands(adapted, generations, Some(&textures))
     }
 
     fn render_commands(
         &mut self,
-        frame: &rfvp::host_api::RenderFrame,
+        adapted: AdaptedFrame,
+        generations: HashMap<TextureId, u64>,
+        textures: Option<&[FrameTexture<'_>]>,
     ) -> Result<Option<RfvpRenderResult>, ExternalRendererError> {
-        let adapted: AdaptedFrame = self.adapter.convert_rfvp_frame(frame)?;
-        let hit_proxies = adapted.hit_proxies.clone();
-
-        let commands: Vec<CommandState> = adapted
-            .draw_list
-            .commands
-            .iter()
-            .map(command_state)
-            .collect();
-        let generations: HashMap<u32, u64> = self
-            .textures
-            .iter()
-            .map(|(handle, cached)| (handle.0, cached.generation))
-            .collect();
+        let AdaptedFrame {
+            draw_list,
+            hit_proxies,
+        } = adapted;
+        let commands: Vec<CommandState> = draw_list.commands.iter().map(command_state).collect();
         let signature = frame_signature(&commands, &generations);
 
         if let Some(cache) = &self.frame_cache
@@ -253,11 +261,12 @@ impl ExternalRenderer {
             // Even on a skipped frame a previously drawn debug overlay must
             // be cleaned up, or it would linger on screen forever.
             if self.damage_visualization {
-                self.backend
-                    .begin_frame(FrameTarget::Main)
-                    .map_err(ExternalRendererError::Backend)?;
-                let cleared = self.backend.clear_damage_overlay(&adapted.draw_list);
-                self.backend.end_frame();
+                let cleared = self.with_frame(draw_list, textures, |gpu, draw| {
+                    gpu.begin_frame(FrameTarget::Main)?;
+                    let cleared = gpu.clear_damage_overlay(draw);
+                    gpu.end_frame();
+                    Ok(cleared)
+                })?;
                 if let Some(region) = cleared {
                     return Ok(Some(RfvpRenderResult {
                         hit_proxies,
@@ -284,23 +293,16 @@ impl ExternalRenderer {
             return Ok(None);
         }
 
-        self.backend
-            .begin_frame(FrameTarget::Main)
-            .map_err(ExternalRendererError::Backend)?;
-        // The damage path clears only the damage rect inside the backend; a
-        // full clear here would erase undamaged content.
-        if damage.is_none() {
-            self.backend.clear(self.clear_color);
-        }
-        let region = match (damage, self.damage_visualization) {
-            (Some(rect), true) => self
-                .backend
-                .render_damage_visualized(&adapted.draw_list, rect),
-            (Some(rect), false) => self.backend.render_damage(&adapted.draw_list, rect),
-            (None, true) => self.backend.render_visualized(&adapted.draw_list),
-            (None, false) => self.backend.render(&adapted.draw_list),
+        let pass = match (damage, self.damage_visualization) {
+            (Some(rect), visualize) => DrawPass::Damage { rect, visualize },
+            (None, true) => DrawPass::Visualize {
+                clear: Some(self.clear_color),
+            },
+            (None, false) => DrawPass::Clear(self.clear_color),
         };
-        self.backend.end_frame();
+        let region = self.with_frame(draw_list, textures, |gpu, draw| {
+            draw_frame(gpu, FrameTarget::Main, draw, pass)
+        })?;
 
         self.frame_cache = Some(FrameCache {
             signature,
@@ -312,6 +314,24 @@ impl ExternalRenderer {
             hit_proxies,
             region,
         }))
+    }
+
+    fn with_frame<R>(
+        &mut self,
+        draw: art3m1s_render::DrawList,
+        textures: Option<&[FrameTexture<'_>]>,
+        render: impl FnOnce(&mut dyn GpuBackend, &art3m1s_render::DrawList) -> Result<R, String>,
+    ) -> Result<R, ExternalRendererError> {
+        #[cfg(feature = "host-runtime")]
+        if let Some(textures) = textures {
+            return self
+                .replay_textures
+                .with_textures(self.backend.as_mut(), draw, textures, render)
+                .map_err(ExternalRendererError::Backend);
+        }
+        #[cfg(not(feature = "host-runtime"))]
+        let _ = textures;
+        render(self.backend.as_mut(), &draw).map_err(ExternalRendererError::Backend)
     }
 
     pub fn readback_rgba(&mut self, extent: Extent2D) -> Result<Vec<u8>, ExternalRendererError> {
@@ -466,7 +486,7 @@ impl ExternalRenderer {
         &self,
         cache: &FrameCache,
         commands: &[CommandState],
-        generations: &HashMap<u32, u64>,
+        generations: &HashMap<TextureId, u64>,
     ) -> Option<[f32; 4]> {
         if cache.commands.len() != commands.len() {
             return None;
@@ -474,12 +494,7 @@ impl ExternalRenderer {
         let changed_textures: HashSet<TextureId> = generations
             .iter()
             .filter(|(handle, generation)| cache.generations.get(*handle) != Some(generation))
-            .filter_map(|(handle, _)| {
-                self.adapter
-                    .bindings()
-                    .get(crate::TextureHandle(*handle))
-                    .map(|binding| binding.texture)
-            })
+            .map(|(texture, _)| *texture)
             .collect();
 
         let mut damage: Option<[f32; 4]> = None;
@@ -626,15 +641,15 @@ fn command_bbox(command: &DrawCommand) -> [f32; 4] {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
-fn frame_signature(commands: &[CommandState], generations: &HashMap<u32, u64>) -> u64 {
+fn frame_signature(commands: &[CommandState], generations: &HashMap<TextureId, u64>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     commands.len().hash(&mut hasher);
     for command in commands {
         command.hash.hash(&mut hasher);
     }
-    let mut generations: Vec<(u32, u64)> = generations
+    let mut generations: Vec<(u64, u64)> = generations
         .iter()
-        .map(|(handle, generation)| (*handle, *generation))
+        .map(|(handle, generation)| (handle.0, *generation))
         .collect();
     generations.sort_unstable();
     generations.hash(&mut hasher);

@@ -8,13 +8,15 @@ use std::time::Duration;
 pub use siglus_scene_vm;
 
 use anyhow::{Context, Result, bail};
+use art3m1s_render::host::{DrawPass, FramePixels, FrameTexture, FrameTextures, SceneFrame};
 use art3m1s_render::{
-    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, DrawMesh, FrameTarget, GpuBackend,
-    TextureData, TextureDesc, TextureId, TextureInfo,
+    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, DrawMesh, Extent2D, GpuBackend,
+    TextureId, TextureInfo,
 };
 use siglus_scene_vm::assets::RgbaImage;
 pub use siglus_scene_vm::host::{SiglusBootSource, SiglusGameexe, SiglusSaveStore};
 use siglus_scene_vm::host::{SiglusHost, SiglusHostConfig};
+use std::borrow::Cow;
 
 mod emote;
 pub use emote::{SiglusEmoteRenderer, SiglusEmoteTexture};
@@ -372,7 +374,7 @@ impl SiglusFrameCompiler {
 pub struct SiglusRenderer {
     compiler: SiglusFrameCompiler,
     emote: SiglusEmoteRenderer,
-    textures: HashMap<TextureId, (Arc<RgbaImage>, TextureId)>,
+    textures: FrameTextures,
     last_sprite_count: usize,
     last_command_count: usize,
 }
@@ -401,50 +403,28 @@ impl SiglusRenderer {
         let textures = self.resolve_textures(frame)?;
         gpu.begin_access();
         let rendered = (|| {
-            let mut used = HashSet::new();
-            for texture in &textures {
-                used.insert(texture.id);
-                if self
-                    .textures
-                    .get(&texture.id)
-                    .is_some_and(|(image, _)| Arc::ptr_eq(image, &texture.image))
-                {
-                    continue;
-                }
-                let image = &texture.image;
-                let id = gpu
-                    .create_texture(
-                        &format!("siglus frame texture {}", texture.id.0),
-                        TextureDesc::sampled_rgba8(image.width, image.height),
-                        TextureData::Rgba8(&image.rgba),
-                    )
-                    .map_err(anyhow::Error::msg)?;
-                if let Some((_, old)) = self.textures.insert(texture.id, (image.clone(), id)) {
-                    gpu.destroy_texture(old);
-                }
-            }
-            let mut draw = frame.draw_list().clone();
-            for command in &mut draw.commands {
-                command.texture = self.textures[&command.texture].1;
-            }
+            let frame_textures = textures
+                .iter()
+                .map(|texture| FrameTexture {
+                    id: texture.id,
+                    revision: Some(0),
+                    extent: Extent2D::new(texture.image.width, texture.image.height),
+                    pixels: FramePixels::Rgba8(Cow::Borrowed(texture.image.rgba.as_slice())),
+                })
+                .collect();
             self.last_sprite_count = frame.sprite_count;
-            self.last_command_count = draw.commands.len();
-            gpu.begin_frame(FrameTarget::Main)
+            self.last_command_count = frame.draw_list().commands.len();
+            self.textures
+                .submit(
+                    gpu,
+                    SceneFrame {
+                        draw: frame.draw_list().clone(),
+                        textures: frame_textures,
+                        pass: DrawPass::Clear([0.0, 0.0, 0.0, 1.0]),
+                    },
+                    present,
+                )
                 .map_err(anyhow::Error::msg)?;
-            gpu.clear([0.0, 0.0, 0.0, 1.0]);
-            let damage = gpu.render(&draw).damage();
-            gpu.end_frame();
-            if present {
-                gpu.present(damage).map_err(anyhow::Error::msg)?;
-            }
-            self.textures.retain(|key, (_, texture)| {
-                if used.contains(key) {
-                    true
-                } else {
-                    gpu.destroy_texture(*texture);
-                    false
-                }
-            });
             Ok(())
         })();
         gpu.end_access();
@@ -462,9 +442,7 @@ impl SiglusRenderer {
     /// Release resources before replacing or reusing the GPU backend.
     pub fn release_textures(&mut self, gpu: &mut dyn GpuBackend) {
         gpu.begin_access();
-        for (_, (_, texture)) in self.textures.drain() {
-            gpu.destroy_texture(texture);
-        }
+        self.textures.release(gpu);
         gpu.end_access();
     }
 }

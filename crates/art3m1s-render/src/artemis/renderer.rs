@@ -9,6 +9,7 @@ use crate::draw::{
     BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, DrawMesh, LayerCommandKind,
     ShaderEffect, ShaderGroup, TextureId, TextureInfo, TextureOrigin,
 };
+use crate::host::{DrawPass, draw_active};
 use crate::types::Extent2D;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -188,7 +189,11 @@ impl<B: GpuBackend> SpriteRenderer<B> {
                     clear_color,
                 )
             } else {
-                Ok(self.backend.render_with_clear_color(&draw, clear_color))
+                Ok(draw_active(
+                    &mut self.backend,
+                    &draw,
+                    DrawPass::Clear(clear_color),
+                ))
             }
         });
         match result {
@@ -279,7 +284,7 @@ impl<B: GpuBackend> SpriteRenderer<B> {
         blend: (f32, Option<ShaderEffect>),
         clear_color: [f32; 4],
     ) -> Result<RenderRegion, String> {
-        self.backend.render_with_clear_color(&source, clear_color);
+        draw_active(&mut self.backend, &source, DrawPass::Clear(clear_color));
         let extent = self
             .backend
             .render_dimensions()
@@ -330,7 +335,7 @@ impl<B: GpuBackend> SpriteRenderer<B> {
             stencil: None,
             native_emote: None,
         });
-        let region = self.backend.render_with_clear_color(&draw, clear_color);
+        let region = draw_active(&mut self.backend, &draw, DrawPass::Clear(clear_color));
         self.backend.destroy_texture(texture);
         Ok(region)
     }

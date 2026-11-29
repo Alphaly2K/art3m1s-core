@@ -39,6 +39,7 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 mod core_video;
+mod projected;
 #[cfg(all(target_os = "macos", feature = "metal-dxvk"))]
 mod dxvk;
 #[cfg(all(target_os = "macos", feature = "gl"))]
@@ -303,6 +304,7 @@ enum MetalSurface {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ShaderKind {
     Sprite,
+    Projected,
     PresentAntialias,
     Unpremultiply,
     AlphaMask,
@@ -317,6 +319,7 @@ const DXVK_STRAIGHT_ALPHA_INPUT: &str = "__art3m1s_dxvk_straight_alpha_input";
 enum PipelineBlend {
     Replace,
     Draw(BlendMode),
+    Projected(crate::host::ProjectedBlend),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -340,6 +343,8 @@ pub struct MetalBackend {
     library: Retained<ProtocolObject<dyn MTLLibrary>>,
     sampler: Retained<ProtocolObject<dyn MTLSamplerState>>,
     nearest_sampler: Retained<ProtocolObject<dyn MTLSamplerState>>,
+    projected_samplers: HashMap<(bool, bool, [crate::host::AddressMode; 2]), Retained<ProtocolObject<dyn MTLSamplerState>>>,
+    pending_mips: HashSet<TextureId>,
     quad_vertex: MetalBuffer,
     quad_index: MetalBuffer,
     white_texture: Texture,
@@ -459,6 +464,8 @@ impl MetalBackend {
             library,
             sampler,
             nearest_sampler,
+            projected_samplers: HashMap::new(),
+            pending_mips: HashSet::new(),
             quad_vertex,
             quad_index,
             white_texture,
@@ -648,6 +655,7 @@ impl MetalBackend {
             .retain(|_, upload| upload.output_id != texture);
         self.video_leases.retain(|_, id| *id != texture);
         self.texture_revisions.remove(&texture);
+        self.pending_mips.remove(&texture);
         if let Some(texture) = self.textures.remove(&texture) {
             self.retire_texture(texture);
             self.content_revision = self.content_revision.wrapping_add(1);
@@ -701,6 +709,9 @@ impl MetalBackend {
             },
         );
         self.mark_texture_changed(id);
+        if desc.usage.contains(TextureUsage::MIPMAPPED) {
+            self.pending_mips.insert(id);
+        }
         if let Some(started) = started {
             self.profile_texture_upload_ns.set(
                 self.profile_texture_upload_ns
@@ -1293,7 +1304,7 @@ fn create_texture(
             pixel_format(desc.format),
             desc.extent.width as usize,
             desc.extent.height as usize,
-            false,
+            desc.usage.contains(TextureUsage::MIPMAPPED),
         )
     };
     descriptor.setTextureType(MTLTextureType::Type2D);
@@ -1756,6 +1767,9 @@ impl GpuBackend for MetalBackend {
         } else {
             stored.opaque && matches!(update.data, TextureData::Rgba8(rgba) if rgba_is_opaque(rgba))
         };
+        if stored.desc.usage.contains(TextureUsage::MIPMAPPED) {
+            self.pending_mips.insert(texture);
+        }
         self.mark_texture_changed(texture);
         Ok(())
     }
@@ -2014,6 +2028,15 @@ impl GpuBackend for MetalBackend {
 
     fn render(&mut self, frame: &DrawList) -> RenderRegion {
         self.render_with_clear_color(frame, [0.0, 0.0, 0.0, 1.0])
+    }
+
+    fn render_projected(
+        &mut self,
+        triangles: &[crate::host::ProjectedTriangle],
+        presentation: bool,
+    ) -> Result<RenderRegion, String> {
+        self.encode_projected(triangles, presentation)?;
+        Ok(RenderRegion::Full)
     }
 
     fn render_with_clear_color(&mut self, frame: &DrawList, color: [f32; 4]) -> RenderRegion {
@@ -3520,9 +3543,14 @@ impl MetalBackend {
         if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(pipeline.raw.clone());
         }
-        let vertex_name = NSString::from_str("sprite_vertex");
+        let vertex_name = NSString::from_str(if key.shader == ShaderKind::Projected {
+            "projected_vertex"
+        } else {
+            "sprite_vertex"
+        });
         let fragment_name = NSString::from_str(match key.shader {
             ShaderKind::Sprite => "sprite_fragment",
+            ShaderKind::Projected => "projected_fragment",
             ShaderKind::PresentAntialias => "present_antialias_fragment",
             ShaderKind::Unpremultiply => "unpremultiply_fragment",
             ShaderKind::AlphaMask => "alpha_mask_fragment",
@@ -3817,6 +3845,7 @@ fn apply_blend(
     attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
     match blend {
         PipelineBlend::Replace => unreachable!(),
+        PipelineBlend::Projected(mode) => projected::apply_blend(attachment, mode),
         PipelineBlend::Draw(BlendMode::Alpha) => {
             attachment.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
             attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);

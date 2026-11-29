@@ -12,7 +12,8 @@
 - HLSL 与 GLSL 由 Host 按预算预热，运行时发现新着色器时按需编译并复用缓存。两者使用统一的帧协议。接口见 [着色器 ABI](doc/SHADER_ABI.md)。
 - RFVP、KRKR 和 Siglus 的适配 crate 集中在 `crates/engines/`。Core 的外部引擎 ABI 位于 `src/ffi/engines/`，共享封面解码、句柄与 PCM 位于 `src/ffi/support/`。Flutter Host 的六套现有引擎适配各有独立目录，复用共享纹理、音频与资源处理。
 - Artemis、KRKR、Siglus 和 KatzeSystem2 已接入各自的 E-Mote 路径。Softpal 与 Siglus 的 fork 保留通用成就请求契约，运行时尚未接入成就回调。
-- macOS Host 支持串联 Anime4K 与 MetalFX。不同引擎与平台的图形路径仍需按对应运行方式验证。
+- 六套引擎的原生 GPU 播放入口共用 Host 的帧提交路径。Artemis 使用 ARFP，RFVP 使用帧租约，Siglus、KRKR 和 Sena 由适配器生成可重放的命令和纹理。macOS 的 KatzeSystem2 将带投影顶点的三角形和纹理交给共享 Host。旧 ABI 仍提供兼容入口。
+- macOS 原生验证覆盖六套引擎的合成播放输入，KatzeSystem2 的投影帧读回和 IOSurface 重绑，以及 Artemis 的 E-Mote、分组、转场、HLSL 和缩略图。macOS Host 支持串联 Anime4K 与 MetalFX。
 
 ## 待办
 

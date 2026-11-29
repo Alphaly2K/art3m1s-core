@@ -148,6 +148,7 @@ impl TextureUsage {
     pub const TRANSFER_SRC: Self = Self(1 << 2);
     pub const TRANSFER_DST: Self = Self(1 << 3);
     pub const CPU_READABLE: Self = Self(1 << 4);
+    pub const MIPMAPPED: Self = Self(1 << 5);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

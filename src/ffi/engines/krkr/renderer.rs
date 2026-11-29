@@ -1,5 +1,6 @@
 //! Same-thread KRKR window-texture adapter for `art3m1s-render`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,28 +10,34 @@ use art3m1s_krkr::protocol::{
     ART3M1S_KRKR_STATUS_ENGINE, ART3M1S_KRKR_STATUS_INVALID_ARGUMENT, ART3M1S_KRKR_STATUS_OK,
 };
 use art3m1s_krkr::render_host::Art3m1sKrkrRenderHostV1;
+use art3m1s_render::host::{DrawPass, FramePixels, FrameTexture, FrameTextures, SceneFrame};
 use art3m1s_render::{
     BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, Extent2D, FrameTarget, GpuBackend,
-    NativeSurface, RenderRegion, TextureData, TextureDesc, TextureId, TextureInfo, TextureUpdate,
+    NativeSurface, TextureId, TextureInfo,
 };
 use glam::{Affine2, Vec2};
 
-#[derive(Clone, Copy)]
 struct WindowTexture {
-    texture: TextureId,
     info: TextureInfo,
+    pixels: Vec<u8>,
+    revision: u64,
 }
 
-pub(super) struct KrkrRenderer {
-    backend: Box<dyn GpuBackend>,
+struct FrameRecorder {
     textures: HashMap<u64, WindowTexture>,
     next_texture: u64,
     draw_list: DrawList,
     extent: Extent2D,
+    in_progress: bool,
+}
+
+pub(super) struct KrkrRenderer {
+    backend: Box<dyn GpuBackend>,
+    recorder: FrameRecorder,
+    extent: Extent2D,
     generation: u64,
-    frame_in_progress: bool,
     surface_attached: bool,
-    last_region: RenderRegion,
+    frame_textures: FrameTextures,
 }
 
 // The public KRKR handle table serializes access, while callbacks additionally
@@ -41,14 +48,17 @@ impl KrkrRenderer {
     pub(super) fn new(backend: Box<dyn GpuBackend>, width: u32, height: u32) -> Self {
         Self {
             backend,
-            textures: HashMap::new(),
-            next_texture: 1,
-            draw_list: DrawList::new(),
+            recorder: FrameRecorder {
+                textures: HashMap::new(),
+                next_texture: 1,
+                draw_list: DrawList::new(),
+                extent: Extent2D::new(width, height),
+                in_progress: false,
+            },
             extent: Extent2D::new(width, height),
             generation: 0,
-            frame_in_progress: false,
             surface_attached: false,
-            last_region: RenderRegion::Full,
+            frame_textures: FrameTextures::default(),
         }
     }
 
@@ -69,7 +79,7 @@ impl KrkrRenderer {
     }
 
     pub(super) fn frame_in_progress(&self) -> bool {
-        self.frame_in_progress
+        self.recorder.in_progress
     }
 
     pub(super) fn extent(&self) -> Extent2D {
@@ -98,19 +108,34 @@ impl KrkrRenderer {
         self.surface_attached = false;
     }
 
+    fn end_frame(&mut self) -> Result<(), String> {
+        let extent = self.recorder.extent;
+        let frame = self.recorder.finish();
+        self.backend.begin_access();
+        let result = (|| {
+            if extent != self.extent {
+                self.backend.resize(extent)?;
+                self.extent = extent;
+            }
+            self.frame_textures
+                .submit(self.backend.as_mut(), frame, self.surface_attached)
+        })();
+        self.backend.end_access();
+        result?;
+        self.generation = self.generation.wrapping_add(1).max(1);
+        Ok(())
+    }
+}
+
+impl FrameRecorder {
     fn begin_frame(&mut self, width: u32, height: u32) -> Result<(), String> {
         let extent = Extent2D::new(width, height);
         if extent.is_empty() {
             return Err("KRKR frame extent is empty".into());
         }
-        if extent != self.extent {
-            self.backend.resize(extent)?;
-            self.extent = extent;
-        }
+        self.extent = extent;
         self.draw_list = DrawList::new();
-        self.backend.begin_frame(FrameTarget::Main)?;
-        self.frame_in_progress = true;
-        self.backend.clear([0.0, 0.0, 0.0, 0.0]);
+        self.in_progress = true;
         Ok(())
     }
 
@@ -120,14 +145,18 @@ impl KrkrRenderer {
             return Err("KRKR window texture extent is empty".into());
         }
         let handle = self.next_texture;
-        self.next_texture = self.next_texture.checked_add(1).unwrap_or(1);
-        let texture = self.backend.create_texture(
-            &format!("krkr-window-{handle}"),
-            TextureDesc::sampled_rgba8(width, height),
-            TextureData::Uninitialized,
-        )?;
-        self.textures
-            .insert(handle, WindowTexture { texture, info });
+        self.next_texture = handle.checked_add(1).ok_or("KRKR texture IDs exhausted")?;
+        let len = Extent2D::new(width, height)
+            .rgba8_len()
+            .ok_or("KRKR texture size overflow")?;
+        self.textures.insert(
+            handle,
+            WindowTexture {
+                info,
+                pixels: vec![0; len],
+                revision: 0,
+            },
+        );
         Ok(handle)
     }
 
@@ -141,8 +170,7 @@ impl KrkrRenderer {
     ) -> Result<(), String> {
         let cached = self
             .textures
-            .get(&handle)
-            .copied()
+            .get_mut(&handle)
             .ok_or_else(|| format!("unknown KRKR window texture {handle}"))?;
         if cached.info.width != width || cached.info.height != height {
             return Err(format!(
@@ -164,31 +192,23 @@ impl KrkrRenderer {
             return Err("KRKR texture payload is truncated".into());
         }
 
-        let packed;
-        let data = if pitch == row_bytes {
-            &pixels[..row_bytes * height as usize]
-        } else {
-            packed = pixels
-                .chunks_exact(pitch)
-                .take(height as usize)
-                .flat_map(|row| row[..row_bytes].iter().copied())
-                .collect::<Vec<_>>();
-            packed.as_slice()
-        };
-        self.backend.update_texture(
-            cached.texture,
-            TextureUpdate {
-                origin: [0, 0],
-                extent: Extent2D::new(width, height),
-                data: TextureData::Rgba8(data),
-            },
-        )
+        let revision = cached
+            .revision
+            .checked_add(1)
+            .ok_or("KRKR texture revisions exhausted")?;
+        for (dest, source) in cached
+            .pixels
+            .chunks_exact_mut(row_bytes)
+            .zip(pixels.chunks_exact(pitch))
+        {
+            dest.copy_from_slice(&source[..row_bytes]);
+        }
+        cached.revision = revision;
+        Ok(())
     }
 
     fn destroy_texture(&mut self, handle: u64) {
-        if let Some(texture) = self.textures.remove(&handle) {
-            self.backend.destroy_texture(texture.texture);
-        }
+        self.textures.remove(&handle);
     }
 
     fn draw_texture(
@@ -202,7 +222,6 @@ impl KrkrRenderer {
         let cached = self
             .textures
             .get(&handle)
-            .copied()
             .ok_or_else(|| format!("unknown KRKR window texture {handle}"))?;
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return Err("KRKR draw extent is invalid".into());
@@ -212,7 +231,7 @@ impl KrkrRenderer {
             height / cached.info.height as f32,
         );
         self.draw_list.push(DrawCommand {
-            texture: cached.texture,
+            texture: TextureId(handle),
             size: cached.info,
             transform: Affine2::from_scale_angle_translation(scale, 0.0, Vec2::new(x, y)),
             opacity: 1.0,
@@ -228,15 +247,22 @@ impl KrkrRenderer {
         Ok(())
     }
 
-    fn end_frame(&mut self) -> Result<(), String> {
-        self.last_region = self.backend.render(&self.draw_list);
-        self.backend.end_frame();
-        self.frame_in_progress = false;
-        self.generation = self.generation.wrapping_add(1).max(1);
-        if self.surface_attached {
-            self.backend.present(self.last_region.damage())?;
+    fn finish(&mut self) -> SceneFrame<'_> {
+        self.in_progress = false;
+        SceneFrame {
+            draw: std::mem::take(&mut self.draw_list),
+            textures: self
+                .textures
+                .iter()
+                .map(|(&handle, texture)| FrameTexture {
+                    id: TextureId(handle),
+                    revision: Some(texture.revision),
+                    extent: Extent2D::new(texture.info.width, texture.info.height),
+                    pixels: FramePixels::Rgba8(Cow::Borrowed(&texture.pixels)),
+                })
+                .collect(),
+            pass: DrawPass::Clear([0.0; 4]),
         }
-        Ok(())
     }
 }
 
@@ -265,14 +291,16 @@ fn with_renderer(
 }
 
 unsafe extern "C" fn begin_frame(user_data: *mut c_void, width: u32, height: u32) -> i32 {
-    with_renderer(user_data, |renderer| renderer.begin_frame(width, height))
+    with_renderer(user_data, |renderer| {
+        renderer.recorder.begin_frame(width, height)
+    })
 }
 
 unsafe extern "C" fn create_texture(user_data: *mut c_void, width: u32, height: u32) -> u64 {
     catch_unwind(AssertUnwindSafe(|| {
         let renderer = renderer(user_data).ok()?;
         let mut renderer = renderer.lock().ok()?;
-        renderer.create_texture(width, height).ok()
+        renderer.recorder.create_texture(width, height).ok()
     }))
     .ok()
     .flatten()
@@ -295,7 +323,9 @@ unsafe extern "C" fn update_texture(
     };
     let pixels = unsafe { std::slice::from_raw_parts(pixels, length) };
     with_renderer(user_data, |renderer| {
-        renderer.update_texture(texture, pixels, width, height, pitch)
+        renderer
+            .recorder
+            .update_texture(texture, pixels, width, height, pitch)
     })
 }
 
@@ -304,7 +334,7 @@ unsafe extern "C" fn destroy_texture(user_data: *mut c_void, texture: u64) {
         if let Ok(renderer) = renderer(user_data)
             && let Ok(mut renderer) = renderer.lock()
         {
-            renderer.destroy_texture(texture);
+            renderer.recorder.destroy_texture(texture);
         }
     }));
 }
@@ -318,7 +348,7 @@ unsafe extern "C" fn draw_texture(
     height: f32,
 ) -> i32 {
     with_renderer(user_data, |renderer| {
-        renderer.draw_texture(texture, x, y, width, height)
+        renderer.recorder.draw_texture(texture, x, y, width, height)
     })
 }
 

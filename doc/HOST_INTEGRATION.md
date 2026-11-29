@@ -4,6 +4,12 @@
 后文的 `runtime_*` 流程适用于 Artemis v1 和聚合构建。Artemis v1、RFVP、KRKR 和 Siglus 的
 签名、返回值与命令字段见 [FFI_REFERENCE.md](FFI_REFERENCE.md)。
 
+### 引擎帧与 Host 呈现
+
+引擎提交逻辑坐标的命令、纹理和资源版本。Host 将逻辑纹理绑定到会话的 GPU 资源，处理目标尺寸、帧提交、读回和呈现。Artemis 与 RFVP 保留各自的帧租约契约。聚合 Host 的 Siglus、KRKR 和 Sena 适配器在原生侧转换帧。Sena 的 PAL 光栅效果在提交前按引擎规则生成纹理。
+
+macOS 的 KatzeSystem2 通过 [投影帧接口](abi/art3m1s_projected_host_v1.h) 提交三角形。挂载时安装版本表，保持提供库加载到卸载完成。在会话操作之间重绑 IOSurface。帧数据只在调用期间可读，返回成功后 Host 可以发布共享纹理。原生 Metal 冒烟示例覆盖帧读回、纹理更新及表面重绑。
+
 ### Artemis v2 Rust 预览
 
 Rust 宿主依赖 `crates/artemis-core` 的 `art3m1s-artemis-core` 包，通过 `art3m1s_core::api`

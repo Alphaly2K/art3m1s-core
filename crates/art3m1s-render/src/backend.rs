@@ -178,6 +178,15 @@ pub trait GpuBackend: TextureProvider {
     }
 
     fn render(&mut self, frame: &DrawList) -> RenderRegion;
+
+    fn render_projected(
+        &mut self,
+        _triangles: &[crate::host::ProjectedTriangle],
+        _presentation: bool,
+    ) -> Result<RenderRegion, String> {
+        Err("projected triangles are unsupported by this GPU backend".into())
+    }
+
     /// Draw a complete scene over the specified background in the active target.
     fn render_with_clear_color(&mut self, frame: &DrawList, color: [f32; 4]) -> RenderRegion {
         self.clear(color);

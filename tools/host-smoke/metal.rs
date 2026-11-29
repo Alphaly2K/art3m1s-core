@@ -278,13 +278,22 @@ void ps(float2 uv : TEXCOORD0, out float4 result : COLOR0) {
     let middle = native.present(0).expect("present rule frame").unwrap();
     assert_eq!(native.present(middle), Ok(None));
     let middle_pixels = shared.pixels()?;
-    check(&middle_pixels, |x, y| match (x, y < 2) {
+    let mut transition_pixels = vec![0; 4 * 4 * 4];
+    native
+        .capture(middle, Extent2D::new(4, 4), &mut transition_pixels)
+        .map_err(|code| format!("Metal transition capture returned {code}"))?;
+    check(&transition_pixels, |x, y| match (x, y < 2) {
         (0, true) => GREEN,
         (0, false) => YELLOW,
         (1, true) => [0, 125, 130, 255],
         (1, false) => [125, 125, 130, 255],
         _ => BLUE,
     });
+    // Presentation filters the edge intersections. Check the rule before filtering
+    // and the unchanged blue band in the actual IOSurface.
+    assert!(middle_pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert!(middle_pixels.chunks_exact(16).all(|row| row[12..] == BLUE));
+    assert!(middle_pixels[1] > middle_pixels[2]);
     let leased = session.frame(0)?;
     drop(native);
     let mut native = NativeHost::open(&adapter, &session)?;

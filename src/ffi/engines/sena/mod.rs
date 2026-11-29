@@ -14,6 +14,7 @@ use pal_vm::scene::{FrameScene, rasterize_scene_rgba, rasterize_scene_rgba_2x};
 use pal_vm::{Engine, EngineConfig, InputEvent, MouseButton, PalEvent, RuntimeStatus};
 
 mod presenter;
+mod scene;
 
 use art3m1s_render::NativeSurface;
 use presenter::Presenter;

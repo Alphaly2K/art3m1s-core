@@ -11,6 +11,7 @@ pub mod draw;
 pub mod emote;
 pub mod external;
 pub mod hlsl;
+pub mod host;
 pub mod naming;
 pub mod post_process;
 pub mod shader;

@@ -274,3 +274,41 @@ fragment float4 yuv420p_convert_fragment(
     float b = y + 1.8556 * u;
     return float4(clamp(float3(r, g, b), 0.0, 1.0), 1.0);
 }
+
+struct ProjectedInput {
+    float4 clip;
+    float4 rgba;
+    float2 uv;
+    float2 padding;
+    float4 affine_origin;
+    float4 affine_gradient;
+};
+
+struct ProjectedOutput {
+    float4 position [[position]];
+    float4 rgba;
+    float2 uv;
+    float4 affine_origin [[flat]];
+    float4 affine_gradient [[flat]];
+};
+
+vertex ProjectedOutput projected_vertex(constant ProjectedInput *vertices [[buffer(0)]],
+                                        uint index [[vertex_id]]) {
+    ProjectedInput input = vertices[index];
+    return {input.clip, input.rgba, input.uv, input.affine_origin, input.affine_gradient};
+}
+
+fragment float4 projected_fragment(ProjectedOutput input [[stage_in]],
+                                    texture2d<float> image [[texture(0)]],
+                                    sampler filter [[sampler(0)]],
+                                    constant float2 &logical_pixel [[buffer(0)]]) {
+    float2 uv = input.uv;
+    if (input.affine_origin.z != 0.0) {
+        float2 pixel = input.position.xy * logical_pixel - 0.5;
+        uv = input.affine_origin.xy + input.affine_gradient.xy * pixel.x
+            + input.affine_gradient.zw * pixel.y;
+    }
+    float4 color = input.rgba * image.sample(filter, uv);
+    if (color.a <= 0.0) discard_fragment();
+    return color;
+}

@@ -2,6 +2,7 @@ use super::CoreRuntime;
 use crate::backend::{Extent2D, FrameCapture, FrameTarget, RenderRegion};
 use crate::render_pipeline::RenderPipeline;
 use crate::render_pipeline::draw::{DrawList, TextureInfo};
+use art3m1s_render::host::{DrawPass, draw_active};
 use asb_interpreter::event::WaitReason;
 
 impl CoreRuntime {
@@ -130,7 +131,7 @@ impl CoreRuntime {
         );
         profile.damage_compute_ns = crate::profiler::FrameProfile::elapsed(damage_started);
         let gpu_started = profile.mark();
-        let repaint_region = match damage_decision {
+        let pass = match damage_decision {
             DamageDecision::Skip => {
                 let gpu_started = profile.mark();
                 let cleared_debug_overlay = self.gpu.clear_damage_overlay(&frame);
@@ -145,13 +146,14 @@ impl CoreRuntime {
                 self.gpu.end_frame();
                 return cleared_debug_overlay;
             }
-            DamageDecision::Partial(damage) if visualize_damage => {
-                self.gpu.render_damage_visualized(&frame, damage)
-            }
-            DamageDecision::Partial(damage) => self.gpu.render_damage(&frame, damage),
-            DamageDecision::Full if visualize_damage => self.gpu.render_visualized(&frame),
-            DamageDecision::Full => self.gpu.render(&frame),
+            DamageDecision::Partial(rect) => DrawPass::Damage {
+                rect,
+                visualize: visualize_damage,
+            },
+            DamageDecision::Full if visualize_damage => DrawPass::Visualize { clear: None },
+            DamageDecision::Full => DrawPass::Default,
         };
+        let repaint_region = draw_active(self.gpu.as_mut(), &frame, pass);
         profile.gpu_submit_ns = crate::profiler::FrameProfile::elapsed(gpu_started);
         record_render_region(profile, repaint_region, self.stage_w, self.stage_h);
         self.last_submitted_frame = Some(frame);
@@ -220,7 +222,7 @@ impl CoreRuntime {
         }
         let (frame, text_layers, text_commands) =
             self.build_bound_scene(false, Some((&scene, self.last_rendered_clock_ms)));
-        self.gpu.render(&frame);
+        draw_active(self.gpu.as_mut(), &frame, DrawPass::Default);
         // The FBO now contains a reconstructed transition source rather than
         // the frame represented by `last_submitted_frame`.
         self.last_submitted_frame = None;
