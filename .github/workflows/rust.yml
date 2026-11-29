@@ -9,9 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RFVP_REPOSITORY: https://github.com/Alphaly2K/rfvp.git
-  RFVP_REVISION: 657500beb80a8839e9c6c2c7e5387d0dd3db22c9
+  RFVP_REVISION: f9d121b952a4f618b34fdf5f460896aebbeb12cc
   SIGLUS_REPOSITORY: https://github.com/Alphaly2K/siglus_rs.git
-  SIGLUS_REVISION: f634064f5aa7e0fc3019ad11cd45aad8bbbeb639
+  SIGLUS_REVISION: 869010646dc58101251f137818d3c0d498d05275
 
 jobs:
   build:
