@@ -461,12 +461,34 @@ impl GlyphTextRenderer {
     fn rasterize_glyph(&mut self, c: char, sz: f32) -> Option<GlyphInfo> {
         let sf = scaled(&self.font, PxScale::from(sz))?;
         let glyph_id = sf.glyph_id(c);
-        let q = sf.outline_glyph(glyph_id.with_scale(sz))?;
+        let advance_x = sf.h_advance(glyph_id);
+        let Some(q) = sf.outline_glyph(glyph_id.with_scale(sz)) else {
+            // Non-control whitespace glyphs (ASCII space, full-width U+3000,
+            // NBSP, etc.) have no vector outline in `ab_glyph`, so
+            // `outline_glyph` returns `None` even though the font defines a
+            // horizontal advance. Preserve their advance without allocating an
+            // atlas slot or emitting a quad.
+            if c.is_whitespace() && !c.is_control() && advance_x > 0.0 {
+                return Some(GlyphInfo {
+                    character: c.to_string(),
+                    texture_id: TextureId(0),
+                    atlas_x: 0.0,
+                    atlas_y: 0.0,
+                    atlas_w: 0.0,
+                    atlas_h: 0.0,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                    advance_x,
+                });
+            }
+            return None;
+        };
         let b = q.px_bounds();
         let w = b.width().ceil() as u32;
         let h = b.height().ceil() as u32;
         let offset_y = sf.ascent() + b.min.y;
-        let advance_x = sf.h_advance(glyph_id.with_scale(sz).id);
         let (page, ax, ay, aw, ah) = if w > 0 && h > 0 && w < ATLAS_SZ && h < ATLAS_SZ {
             let k = (self.font_generation, glyph_id.0, sz.to_bits());
             if let Some(cached) = self.cache.get(&k).copied() {
@@ -2578,6 +2600,77 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn rasterize_glyph_preserves_whitespace_advance_without_atlas_quad() {
+        fn put16(data: &mut [u8], at: usize, value: u16) {
+            data[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        // Synthetic TTF with glyph 1='A', glyph 2='B' (filled rects), and
+        // glyph 3=' ' (empty outline with positive advance = 500/1000 em).
+        let mut head = vec![0; 54];
+        head[0..4].copy_from_slice(&[0, 1, 0, 0]);
+        head[12..16].copy_from_slice(&[0x5f, 0x0f, 0x3c, 0xf5]);
+        put16(&mut head, 18, 1000);
+        let mut hhea = vec![0; 36];
+        hhea[0..4].copy_from_slice(&[0, 1, 0, 0]);
+        put16(&mut hhea, 4, 800);
+        put16(&mut hhea, 6, (-200i16) as u16);
+        put16(&mut hhea, 34, 4);
+        let mut cmap = vec![0; 12 + 262];
+        put16(&mut cmap, 2, 1);
+        put16(&mut cmap, 6, 3);
+        cmap[11] = 12;
+        put16(&mut cmap, 14, 262);
+        cmap[18 + b'A' as usize] = 1;
+        cmap[18 + b'B' as usize] = 2;
+        cmap[18 + b' ' as usize] = 3;
+        let rect_glyph = [
+            0, 1, 0, 0, 0, 0, 1, 244, 2, 188, 0, 3, 0, 0, 0x31, 0x21, 0x11, 0x21, 1, 244, 254, 12,
+            2, 188,
+        ];
+        let mut hmtx = [2, 188, 0, 0].repeat(3);
+        hmtx.extend_from_slice(&[1, 244, 0, 0]); // glyph 3 (' ') advance = 500
+        let tables = [
+            (*b"cmap", cmap),
+            (*b"glyf", rect_glyph.repeat(2)),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", vec![0, 0, 0, 0, 0, 12, 0, 24, 0, 24]),
+            (*b"maxp", vec![0, 0, 0x50, 0, 0, 4]),
+        ];
+        let mut font = vec![0; 12 + 16 * tables.len()];
+        font[0..4].copy_from_slice(&[0, 1, 0, 0]);
+        put16(&mut font, 4, tables.len() as u16);
+        for (index, (name, table)) in tables.into_iter().enumerate() {
+            let at = 12 + 16 * index;
+            let offset = (font.len() as u32).to_be_bytes();
+            font[at..at + 4].copy_from_slice(&name);
+            font[at + 8..at + 12].copy_from_slice(&offset);
+            font[at + 12..at + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+            font.extend_from_slice(&table);
+            font.resize(font.len().next_multiple_of(4), 0);
+        }
+
+        let mut r = GlyphTextRenderer::new();
+        r.set_font(&font).unwrap();
+        r.push_text("A B", false);
+        let layer = r
+            .font_state()
+            .layers
+            .get(super::DEFAULT_MESSAGE_LAYER)
+            .unwrap();
+        assert_eq!(layer.text_buffer.len(), 3);
+        assert_eq!(layer.text_buffer[0].character, "A");
+        assert_eq!(layer.text_buffer[1].character, " ");
+        assert_eq!(layer.text_buffer[2].character, "B");
+        assert!(layer.text_buffer[1].advance_x > 0.0);
+        assert_eq!(layer.text_buffer[1].atlas_w, 0.0);
+        assert_eq!(layer.text_buffer[1].width, 0.0);
+        let laid = layout_glyphs(&layer.text_buffer, 500.0, &TextLayoutConfig::default(), &[]);
+        assert!(laid[2].x > laid[0].x + layer.text_buffer[0].advance_x);
     }
 }
 

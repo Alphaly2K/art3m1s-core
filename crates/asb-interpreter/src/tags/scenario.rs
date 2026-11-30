@@ -12,10 +12,24 @@ pub struct PrintHandler;
 
 impl TagHandler for PrintHandler {
     fn execute(&self, ctx: &mut ExecutionContext<'_>) -> Result<TagResult> {
-        let data = ctx.instruction.get("data").unwrap_or("");
-        let value = ctx.evaluator().resolve_param(data)?;
+        let Some(data) = ctx.instruction.get("data") else {
+            // `[print]` without `data` (e.g. non-selected language metadata
+            // emitted by `tagFilters.print`) displays no text.
+            return Ok(TagResult::Continue);
+        };
+        let content = if ctx
+            .instruction
+            .has(crate::lua_engine::LITERAL_TAG_PARAMS_KEY)
+        {
+            data.to_string()
+        } else {
+            ctx.evaluator().resolve_param_str(data)?
+        };
+        if content.is_empty() {
+            return Ok(TagResult::Continue);
+        }
         Ok(TagResult::Emit(Event::ScenarioText {
-            content: value.as_string(),
+            content,
             inline: false,
         }))
     }

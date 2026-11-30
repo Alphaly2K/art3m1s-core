@@ -486,6 +486,49 @@ impl TagRegistry {
     }
 }
 
+/// Resolve a synchronous Lua `e:tag(...)` layer-state command into compositor
+/// events so subsequent `var system="get_layer_info"` queries inside the same
+/// Lua invocation immediately observe the updated layer tree.
+pub(crate) fn preview_sync_layer_events(
+    tag_name: &str,
+    params: &HashMap<String, String>,
+    variables: &mut VariableStore,
+    lua: &Lua,
+) -> Vec<Event> {
+    let handler: &dyn TagHandler = match tag_name {
+        "lyc" => &LycHandler,
+        "lyc2" => &Lyc2Handler,
+        "lydel" => &LydelHandler,
+        "lyprop" => &LypropHandler,
+        "lyrename" => &LyrenameHandler,
+        "lytween" => &LytweenHandler,
+        "lytweendel" => &LytweendelHandler,
+        "tweenset" => &TweensetHandler,
+        "/tweenset" => &TweensetEndHandler,
+        "anime" => &AnimeHandler,
+        _ => return Vec::new(),
+    };
+    let instruction = Instruction {
+        tag: tag_name.to_string(),
+        params: params.clone(),
+        line: 0,
+    };
+    let get_script = |_: &str| None;
+    let mut ctx = ExecutionContext {
+        variables,
+        lua,
+        current_script: "",
+        current_line: 0,
+        instruction: &instruction,
+        get_script: &get_script,
+    };
+    match handler.execute(&mut ctx) {
+        Ok(TagResult::Emit(event)) => vec![event],
+        Ok(TagResult::EmitMany(events)) => events,
+        _ => Vec::new(),
+    }
+}
+
 // ── 控制流标签 ──────────────────────────────────────────────────
 
 /// [jump] 跳转标签

@@ -10,7 +10,22 @@ use crate::compositor::{Compositor, TextureInfo};
 #[derive(Default)]
 pub(super) struct LayerQueryState {
     scene: Compositor,
+    pending_sync_events: Vec<Event>,
     dimensions: HashMap<String, Option<(u32, u32)>>,
+}
+
+enum QueryCompositor<'a> {
+    Live(&'a Compositor),
+    Projected(Box<Compositor>),
+}
+
+impl QueryCompositor<'_> {
+    fn as_ref(&self) -> &Compositor {
+        match self {
+            Self::Live(compositor) => compositor,
+            Self::Projected(compositor) => compositor,
+        }
+    }
 }
 
 impl LayerQueryState {
@@ -55,6 +70,28 @@ impl LayerQueryState {
         }
     }
 
+    pub fn observe_sync(&mut self, event: &Event) {
+        if Self::observes(event) {
+            self.pending_sync_events.push(event.clone());
+        }
+    }
+
+    pub fn clear_sync(&mut self) {
+        self.pending_sync_events.clear();
+    }
+
+    fn query_compositor(&self) -> QueryCompositor<'_> {
+        if self.pending_sync_events.is_empty() {
+            return QueryCompositor::Live(&self.scene);
+        }
+        let mut projected = Compositor::new();
+        projected.sync_query_scene_from(&self.scene);
+        for event in &self.pending_sync_events {
+            projected.apply_event(event);
+        }
+        QueryCompositor::Projected(Box::new(projected))
+    }
+
     pub fn sync_layer(
         &mut self,
         scene: &Compositor,
@@ -81,8 +118,12 @@ impl LayerQueryState {
         id: &str,
         mut dimensions: impl FnMut(&str) -> Option<(u32, u32)>,
     ) -> Option<HashMap<String, String>> {
-        let layer = self.scene.scene().get(id)?;
-        let props = crate::compositor::build::resolved_props(layer, self.scene.clock_ms());
+        let query = self.query_compositor();
+        let compositor = query.as_ref();
+        let layer = compositor.scene().get(id)?.clone();
+        let now_ms = compositor.clock_ms();
+        drop(query);
+        let props = crate::compositor::build::resolved_props(&layer, now_ms);
         let needs_dimensions =
             props.clip_rect().is_none() && (props.width.is_none() || props.height.is_none());
         let texture_info = layer
@@ -97,8 +138,8 @@ impl LayerQueryState {
                 size.map(|(width, height)| TextureInfo { width, height })
             });
         Some(crate::compositor::query::layer_info_entry(
-            layer,
-            self.scene.clock_ms(),
+            &layer,
+            now_ms,
             texture_info,
         ))
     }
@@ -107,12 +148,14 @@ impl LayerQueryState {
         &mut self,
         mut dimensions: impl FnMut(&str) -> Option<(u32, u32)>,
     ) -> Vec<(String, HashMap<String, String>)> {
-        let mut ids: Vec<_> = self
-            .scene
+        let query = self.query_compositor();
+        let mut ids: Vec<_> = query
+            .as_ref()
             .scene()
             .all_layers()
             .map(|layer| layer.id.clone())
             .collect();
+        drop(query);
         ids.sort();
         ids.into_iter()
             .filter_map(|id| self.get(&id, &mut dimensions).map(|info| (id, info)))
@@ -266,5 +309,81 @@ end
         assert!(state.get("10.2.6.0.0.1.a.1", |_| None).is_none());
         state.sync(&Compositor::new(), |_| None);
         assert!(state.dimensions.is_empty());
+    }
+
+    #[test]
+    fn lua_creation_and_query_work_in_same_calllua() {
+        use asb_interpreter::{CallbackResult, Interpreter, InterpreterConfig};
+        use std::sync::{Arc, Mutex};
+
+        let state = Arc::new(Mutex::new(LayerQueryState::default()));
+        state
+            .lock()
+            .unwrap()
+            .dimensions
+            .insert("btn_back".into(), Some((84, 36)));
+        let mut interpreter = Interpreter::new(InterpreterConfig::default());
+        interpreter.set_engine_callbacks(Box::new(super::super::callbacks::FfiCallbacks {
+            input: Default::default(),
+            magic_paths: Default::default(),
+            layer_info: Arc::clone(&state),
+            resources: crate::host_files::default_resources().clone(),
+            host: crate::host::HostSession::legacy(),
+            surface_cache: Default::default(),
+            volumes: Default::default(),
+            debug_skip_active: Default::default(),
+            script_status: Default::default(),
+            emote: Default::default(),
+        }));
+        interpreter.set_callback(move |event| {
+            state.lock().unwrap().observe(&event);
+            CallbackResult::Continue
+        });
+        interpreter
+            .load_script(
+                "main",
+                r#"
+[lua]
+function buildButton(e)
+    e:tag{"lyc", id="100.63.2", file="btn_back"}
+    e:tag{"lyprop", id="100.63.2", alpha="0", left="1202"}
+    e:tag{"var", name="li.visible", data="0"}
+    e:tag{"var", name="li", system="get_layer_info", id="100.63.2"}
+    e:tag{"var", name="seen_visible", data=e:var("li.visible")}
+    e:tag{"var", name="seen_width", data=e:var("li.width")}
+    e:tag{"var", name="seen_left", data=e:var("li.left")}
+end
+[/lua]
+[calllua function="buildButton"]
+[stop]
+"#,
+            )
+            .unwrap();
+        interpreter.start("main", "").unwrap();
+        interpreter.run().unwrap();
+        assert_eq!(
+            interpreter
+                .variables()
+                .get("seen_visible")
+                .unwrap()
+                .to_string(),
+            "1"
+        );
+        assert_eq!(
+            interpreter
+                .variables()
+                .get("seen_width")
+                .unwrap()
+                .to_string(),
+            "84"
+        );
+        assert_eq!(
+            interpreter
+                .variables()
+                .get("seen_left")
+                .unwrap()
+                .to_string(),
+            "1202"
+        );
     }
 }
