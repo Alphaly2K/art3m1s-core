@@ -28,11 +28,10 @@ art3m1s-native-render = { path = "crates/art3m1s-native-render", optional = true
 art3m1s-rfvp = { path = "crates/engines/art3m1s-rfvp", optional = true, features = ["host-runtime"] }
 art3m1s-krkr = { path = "crates/engines/art3m1s-krkr", optional = true }
 art3m1s-siglus = { path = "crates/engines/art3m1s-siglus", optional = true }
-pal-vm = { git = "https://github.com/Alphaly2K/sena-rs.git", rev = "9787d56625946d9d6974b6a49da01f7f2d7c2c20", optional = true, default-features = false, features = ["host-audio", "embedded"] }
-pal-asset = { git = "https://github.com/Alphaly2K/sena-rs.git", rev = "9787d56625946d9d6974b6a49da01f7f2d7c2c20", optional = true }
+art3m1s-sena = { path = "crates/engines/art3m1s-sena", optional = true }
+art3m1s-katze = { path = "crates/engines/art3m1s-katze", optional = true }
 cpal = { version = "0.15.3", optional = true }
 encoding_rs = "0.8"
-flate2 = { version = "1", optional = true }
 glam = "0.30"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -41,9 +40,6 @@ image = { version = "0.25", default-features = false, features = ["png", "tga"] 
 libtlg-rs = { version = "=0.2.4", optional = true }
 # 字体光栅化（字形渲染子系统）
 ab_glyph = "0.2"
-
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-objc2 = { version = "0.6.4", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-context = { version = "0.1.1", optional = true }
@@ -54,7 +50,7 @@ ctt-astcenc = { version = "0.5", optional = true }
 [features]
 default = ["gl-backend"]
 host-abi-v2 = []
-katze-model-host = ["dep:flate2", "dep:objc2"]
+katze-model-host = ["dep:art3m1s-katze"]
 legacy = [
     "dep:libtlg-rs",
     "dep:art3m1s-native-render",
@@ -67,14 +63,14 @@ legacy = [
     "asb-interpreter/system-clock",
 ]
 gl-backend = ["legacy", "art3m1s-render/gl"]
-metal-backend = ["legacy", "runtime-shader", "art3m1s-render/metal"]
-vulkan-backend = ["legacy", "runtime-shader", "art3m1s-render/vulkan"]
+metal-backend = ["legacy", "runtime-shader", "art3m1s-render/metal", "art3m1s-katze?/metal"]
+vulkan-backend = ["legacy", "runtime-shader", "art3m1s-render/vulkan", "art3m1s-katze?/vulkan"]
 runtime-shader = ["art3m1s-render/runtime-shader"]
 rfvp-engine = ["legacy", "rfvp-host-v2"]
 rfvp-host-v2 = ["dep:art3m1s-rfvp"]
 krkr-engine = ["legacy", "dep:art3m1s-krkr", "art3m1s-krkr/native-upstream"]
 siglus-engine = ["legacy", "dep:art3m1s-siglus", "art3m1s-siglus/host-audio", "dep:cpal", "dep:ndk-context"]
-sena-engine = ["dep:pal-vm", "dep:pal-asset", "dep:cpal", "dep:ndk-context"]
+sena-engine = ["dep:art3m1s-sena", "dep:cpal", "dep:ndk-context"]
 ffmpeg = ["legacy", "art3m1s-media/ffmpeg", "art3m1s-siglus?/uci-ffmpeg"]
 game-probes = ["gl-backend"]
 

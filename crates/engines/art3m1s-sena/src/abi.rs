@@ -13,11 +13,9 @@ use pal_asset::vfs::{HostFiles, with_host_files};
 use pal_vm::scene::{FrameScene, rasterize_scene_rgba, rasterize_scene_rgba_2x};
 use pal_vm::{Engine, EngineConfig, InputEvent, MouseButton, PalEvent, RuntimeStatus};
 
-mod presenter;
-mod scene;
+use art3m1s_render::{GpuBackend, NativeSurface};
 
-use art3m1s_render::NativeSurface;
-use presenter::Presenter;
+use crate::presenter::Presenter;
 
 const INVALID: i32 = -1;
 const SESSION: i32 = -2;
@@ -117,7 +115,7 @@ struct Runtime {
     engine: Engine,
     scene: Option<FrameScene>,
     presenter: Option<Presenter>,
-    device: Option<crate::ffi::support::pcm_output::Output>,
+    device: Option<Box<dyn AudioOutput>>,
 }
 
 thread_local! {
@@ -368,10 +366,23 @@ unsafe extern "C" fn last_error(out: *mut u8, capacity: usize) -> usize {
     })
 }
 
-extern "C" fn device_audio(id: u64, action: u32) -> i32 {
+/// Stereo 48 kHz output supplied by the Host on the session thread.
+pub trait AudioOutput {
+    /// Number of stereo frames the device can accept.
+    fn capacity(&self) -> usize;
+    /// Enqueue interleaved stereo samples.
+    fn append(&self, samples: &[f32]);
+    fn suspend(&self, suspended: bool);
+}
+
+pub fn device_audio(
+    id: u64,
+    action: u32,
+    start: impl FnOnce() -> Result<Box<dyn AudioOutput>, String>,
+) -> i32 {
     with_runtime(id, |rt| {
         match action {
-            0 if rt.device.is_none() => match crate::ffi::support::pcm_output::Output::start() {
+            0 if rt.device.is_none() => match start() {
                 Ok(device) => rt.device = Some(device),
                 Err(error) => return failure(error),
             },
@@ -388,12 +399,18 @@ extern "C" fn device_audio(id: u64, action: u32) -> i32 {
     })
 }
 
-unsafe extern "C" fn set_surface(
+/// Bind a native surface using a backend created and configured by the Host.
+///
+/// # Safety
+/// A non-null handle must identify a live surface of the specified kind and
+/// dimensions. The Host keeps it live until detach or session destruction.
+pub unsafe fn set_surface(
     id: u64,
     kind: i32,
     handle: *mut c_void,
     width: u32,
     height: u32,
+    create_backend: impl FnOnce(u32, u32) -> Result<Box<dyn GpuBackend>, String>,
 ) -> i32 {
     with_runtime(id, |rt| {
         if kind == 0 {
@@ -407,7 +424,7 @@ unsafe extern "C" fn set_surface(
         let Ok(surface) = NativeSurface::from_legacy_parts(kind, handle, width, height) else {
             return INVALID;
         };
-        match Presenter::new(scene, surface) {
+        match Presenter::new(scene, surface, create_backend) {
             Ok(presenter) => {
                 rt.presenter = Some(presenter);
                 rt.engine.set_host_gpu_renderer(true);
@@ -444,30 +461,54 @@ pub struct SenaApi {
     present: extern "C" fn(u64) -> i32,
 }
 
-static API: SenaApi = SenaApi {
-    size: size_of::<SenaApi>() as u32,
-    version: 1,
-    open,
-    close,
-    tick,
-    rgba,
-    pcm,
-    input,
-    last_error,
-    device_audio,
-    rgba_2x,
-    set_surface,
-    present,
-};
-
-#[unsafe(no_mangle)]
-pub extern "C" fn art3m1s_sena_get_api_v1() -> *const SenaApi {
-    &API
+impl SenaApi {
+    /// Build the v1 table with the Host's native audio and surface callbacks.
+    /// The callbacks forward to [`device_audio`] and [`set_surface`].
+    pub const fn new(
+        device_audio: extern "C" fn(u64, u32) -> i32,
+        set_surface: unsafe extern "C" fn(u64, i32, *mut c_void, u32, u32) -> i32,
+    ) -> Self {
+        Self {
+            size: size_of::<Self>() as u32,
+            version: 1,
+            open,
+            close,
+            tick,
+            rgba,
+            pcm,
+            input,
+            last_error,
+            device_audio,
+            rgba_2x,
+            set_surface,
+            present,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" fn test_audio(id: u64, action: u32) -> i32 {
+        device_audio(id, action, || Err("No output device in this test".into()))
+    }
+
+    unsafe extern "C" fn test_surface(
+        id: u64,
+        kind: i32,
+        handle: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> i32 {
+        unsafe {
+            set_surface(id, kind, handle, width, height, |_, _| {
+                Err("No GPU in this test".into())
+            })
+        }
+    }
+
+    static API: SenaApi = SenaApi::new(test_audio, test_surface);
 
     type Project = HashMap<String, Vec<u8>>;
 

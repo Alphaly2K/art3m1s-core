@@ -1,0 +1,20 @@
+[package]
+name = "art3m1s-katze"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "KatzeSystem2 E-Mote model adapter for Art3m1s Hosts"
+
+[dependencies]
+art3m1s-emote = { path = "../../art3m1s-emote", default-features = false }
+art3m1s-render = { path = "../../art3m1s-render", features = ["emote"] }
+encoding_rs = "0.8"
+flate2 = "1"
+glam = "0.30"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = { version = "0.6.4", optional = true }
+
+[features]
+metal = ["art3m1s-render/metal", "dep:objc2"]
+vulkan = ["art3m1s-render/vulkan"]

@@ -68,8 +68,7 @@ static API: ProjectedHostV1 = ProjectedHostV1 {
     draw,
 };
 
-#[unsafe(no_mangle)]
-pub extern "C" fn art3m1s_projected_host_v1() -> *const ProjectedHostV1 {
+pub fn projected_host_v1() -> *const ProjectedHostV1 {
     &API
 }
 

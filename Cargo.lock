@@ -223,26 +223,24 @@ version = "0.4.0"
 dependencies = [
  "ab_glyph",
  "art3m1s-emote",
+ "art3m1s-katze",
  "art3m1s-krkr",
  "art3m1s-log",
  "art3m1s-media",
  "art3m1s-native-render",
  "art3m1s-render",
  "art3m1s-rfvp",
+ "art3m1s-sena",
  "art3m1s-siglus",
  "asb-interpreter",
  "cpal",
  "ctt-astcenc",
  "encoding_rs",
- "flate2",
  "glam 0.30.10",
  "glow 0.16.0",
  "image 0.25.10",
  "libtlg-rs",
  "ndk-context",
- "objc2",
- "pal-asset",
- "pal-vm",
  "pfs-upk-rust",
  "serde",
  "serde_json",
@@ -251,6 +249,18 @@ dependencies = [
 [[package]]
 name = "art3m1s-emote"
 version = "0.1.0-alpha.1"
+
+[[package]]
+name = "art3m1s-katze"
+version = "0.1.0"
+dependencies = [
+ "art3m1s-emote",
+ "art3m1s-render",
+ "encoding_rs",
+ "flate2",
+ "glam 0.30.10",
+ "objc2",
+]
 
 [[package]]
 name = "art3m1s-krkr"
@@ -275,6 +285,7 @@ dependencies = [
 name = "art3m1s-native-render"
 version = "0.1.0"
 dependencies = [
+ "art3m1s-log",
  "art3m1s-render",
 ]
 
@@ -308,6 +319,16 @@ dependencies = [
  "glam 0.30.10",
  "log",
  "rfvp",
+]
+
+[[package]]
+name = "art3m1s-sena"
+version = "0.1.0"
+dependencies = [
+ "art3m1s-render",
+ "glam 0.30.10",
+ "pal-asset",
+ "pal-vm",
 ]
 
 [[package]]

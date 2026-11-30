@@ -4,6 +4,7 @@
 **/.DS_Store
 /output.json
 /crates/*/target/
+/crates/engines/*/target/
 /example/docs/
 /tools/host-bindings/dart/.dart_tool/
 /tools/host-bindings/csharp/bin/

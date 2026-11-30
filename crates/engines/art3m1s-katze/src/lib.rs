@@ -1,3 +1,13 @@
+//! E-Mote model callbacks for the KatzeSystem2 Host.
+
+#![cfg(any(
+    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "vulkan",
+        any(target_os = "linux", target_os = "windows", target_os = "android")
+    ),
+))]
+
 mod blink;
 mod difference;
 mod inertia;
@@ -192,8 +202,7 @@ struct SessionHost {
 ///
 /// # Safety
 /// `label` must point to a NUL-terminated string or be null for CP932.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn art3m1s_katze_model_host_v0(label: *const c_char) -> *const c_void {
+pub unsafe fn create_model_host(label: *const c_char) -> *const c_void {
     let label = if label.is_null() {
         &[][..]
     } else {
@@ -214,8 +223,7 @@ pub unsafe extern "C" fn art3m1s_katze_model_host_v0(label: *const c_char) -> *c
 
 /// # Safety
 /// `callbacks` is the owned table. Release it after the runtime session is destroyed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn art3m1s_katze_model_host_destroy_v0(callbacks: *const c_void) {
+pub unsafe fn destroy_model_host(callbacks: *const c_void) {
     if !callbacks.is_null() {
         drop(unsafe { Box::from_raw(callbacks.cast::<SessionHost>().cast_mut()) });
     }
@@ -1090,7 +1098,7 @@ impl Model {
     }
 }
 
-#[cfg(all(feature = "metal-backend", any(target_os = "macos", target_os = "ios")))]
+#[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
 fn create_backend() -> Result<Box<dyn GpuBackend>, String> {
     Ok(Box::new(art3m1s_render::backend::metal::MetalBackend::new(
         1, 1,
@@ -1098,7 +1106,7 @@ fn create_backend() -> Result<Box<dyn GpuBackend>, String> {
 }
 
 #[cfg(all(
-    feature = "vulkan-backend",
+    feature = "vulkan",
     any(target_os = "linux", target_os = "windows", target_os = "android")
 ))]
 fn create_backend() -> Result<Box<dyn GpuBackend>, String> {

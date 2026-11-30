@@ -8,3 +8,6 @@ mod cover_images;
 pub(super) mod handles;
 #[cfg(any(feature = "siglus-engine", feature = "sena-engine"))]
 pub(super) mod pcm_output;
+
+#[cfg(all(feature = "metal-backend", target_os = "macos"))]
+mod projected_host;

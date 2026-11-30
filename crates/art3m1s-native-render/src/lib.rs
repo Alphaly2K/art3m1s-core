@@ -9,3 +9,6 @@
 ))]
 
 pub use art3m1s_render::backend;
+
+#[cfg(target_os = "macos")]
+pub mod projected_host;

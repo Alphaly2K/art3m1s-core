@@ -17,6 +17,3 @@ pub mod rfvp;
 pub mod sena;
 #[cfg(feature = "siglus-engine")]
 pub mod siglus;
-
-#[cfg(all(feature = "metal-backend", target_os = "macos"))]
-mod projected_host;

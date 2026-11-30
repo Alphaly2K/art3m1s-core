@@ -5,6 +5,9 @@ license = "MPL-2.0"
 edition = "2024"
 publish = false
 
+[target.'cfg(target_os = "macos")'.dependencies]
+art3m1s-log = { path = "../art3m1s-log" }
+
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 art3m1s-render = { path = "../art3m1s-render", features = ["metal"] }
 
