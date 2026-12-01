@@ -663,7 +663,7 @@ impl Session {
                 Yield::Button => Request::Wait(Wait::Button),
                 Yield::Choice(labels) => Request::Wait(Wait::Choice(labels.to_vec())),
                 Yield::Timer { until_ms } => Request::Wait(Wait::Timer(until_ms)),
-                Yield::End | Yield::System(SystemRequest::End) => Request::Wait(Wait::End),
+                Yield::End => Request::Wait(Wait::End),
                 Yield::System(request) => Request::System(request),
                 Yield::Message { title, text } => Request::Message(MenuModal::message(title, text)),
                 Yield::FileExists(path) => Request::File(path.to_owned(), false),
