@@ -661,6 +661,12 @@ impl Session {
 
     pub fn set_paused(&mut self, paused: bool) {
         if paused {
+            if matches!(
+                self.wait,
+                Wait::Advance | Wait::Button | Wait::Choice(_) | Wait::Timer(_)
+            ) {
+                self.input = None;
+            }
             self.cancel_pointer_buttons();
             self.held_keys.clear();
             self.key_release_pending.clear();
