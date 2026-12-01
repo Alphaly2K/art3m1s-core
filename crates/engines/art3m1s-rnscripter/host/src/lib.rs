@@ -6,6 +6,7 @@
 mod assets;
 mod audio;
 mod session;
+mod translation;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
@@ -253,4 +254,43 @@ pub extern "C" fn arns_set_paused(handle: *mut c_void, paused: bool) {
             Ok(())
         })
     });
+}
+
+/// Enable or disable new translation requests for this session.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_set_online_translation(handle: *mut c_void, enabled: bool) -> i32 {
+    ffi(-1, || {
+        call(handle, move |session| {
+            session.set_online_translation(enabled);
+            Ok(0)
+        })
+    })
+}
+
+/// Copy the next UTF-8 request without a NUL terminator, up to 65536 bytes.
+/// Returns zero for an empty queue and a negative value on failure. A short
+/// buffer leaves the request queued.
+///
+/// # Safety
+/// `output` must be writable for `capacity` bytes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arns_take_translation_request(
+    handle: *mut c_void,
+    output: *mut u8,
+    capacity: usize,
+) -> isize {
+    ffi(-1, || {
+        if output.is_null() || capacity > isize::MAX as usize {
+            return Err("invalid translation request buffer".into());
+        }
+        let request = call(handle, move |session| {
+            session.take_translation_request(capacity)
+        })?;
+        let Some(request) = request else {
+            return Ok(0);
+        };
+        // SAFETY: The worker checked the length against the caller's capacity.
+        unsafe { ptr::copy_nonoverlapping(request.as_ptr(), output, request.len()) };
+        Ok(request.len() as isize)
+    })
 }

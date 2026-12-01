@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::FrameTextures;
@@ -17,6 +18,7 @@ use rnscripter::host_io::{Saves, local_time};
 
 use crate::assets::Assets;
 use crate::audio::Playback;
+use crate::translation::Translation;
 
 const MAX_REQUESTS_PER_TICK: usize = 32;
 const INSTRUCTION_BUDGET: usize = 2048;
@@ -42,6 +44,7 @@ pub(crate) struct Session {
     saves: Option<Saves>,
     started: bool,
     vm: Vm<'static>,
+    translation: Arc<Mutex<Translation>>,
     now: u64,
     input: Option<Input>,
     last_key: Option<u32>,
@@ -74,6 +77,10 @@ impl Session {
         let program =
             Program::from_bytes(&script, format, encoding).map_err(|error| error.to_string())?;
         let (width, height) = program.screen_size();
+        let translation = Arc::new(Mutex::new(Translation::default()));
+        let lookup = Arc::clone(&translation);
+        let mut vm = Vm::from_owned(program);
+        vm.set_text_translator(move |source| lookup.lock().ok()?.lookup(source));
         Ok(Self {
             gpu: MetalBackend::new(width, height)?,
             textures: FrameTextures::default(),
@@ -82,7 +89,8 @@ impl Session {
             audio: Playback::new(),
             saves: None,
             started: false,
-            vm: Vm::from_owned(program),
+            vm,
+            translation,
             now: 0,
             input: None,
             last_key: None,
@@ -137,10 +145,16 @@ impl Session {
     pub fn tick(&mut self, delta_ms: u32) -> Result<i32, String> {
         self.started = true;
         self.now = self.now.saturating_add(u64::from(delta_ms));
+        let has_input = self.input.is_some();
         let wait = self.run()?;
         self.last_key = None;
         if wait != self.wait {
-            self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
+            let preserve_focus = !has_input
+                && matches!((&self.wait, &wait),
+                (Wait::Choice(old), Wait::Choice(next)) if old.len() == next.len());
+            if !preserve_focus {
+                self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
+            }
             self.wait = wait;
             self.dirty = true;
         }
@@ -284,9 +298,23 @@ impl Session {
     }
 
     pub fn set_translation(&mut self, values: HashMap<String, String>) {
-        self.vm
-            .set_text_translator(move |text| values.get(text).cloned());
+        self.translation.lock().unwrap().replace_cache(values);
+        self.vm.refresh_text_translations();
         self.dirty = true;
+    }
+
+    pub fn set_online_translation(&mut self, enabled: bool) {
+        let changed = self.translation.lock().unwrap().set_enabled(enabled);
+        if enabled && changed {
+            self.vm.refresh_text_translations();
+        }
+    }
+
+    pub fn take_translation_request(
+        &mut self,
+        capacity: usize,
+    ) -> Result<Option<Arc<str>>, String> {
+        self.translation.lock().unwrap().take(capacity)
     }
 
     fn run(&mut self) -> Result<Wait, String> {
