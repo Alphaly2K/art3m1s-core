@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+import ctypes as ffi
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+
+def verify_pause(library):
+    host = ffi.CDLL(str(Path(library).resolve()))
+    handle = ffi.c_void_p
+    integer = ffi.c_int32
+    unsigned = ffi.c_uint32
+
+    def bind(name, result, *parameters):
+        function = getattr(host, f"arns_{name}")
+        function.argtypes = parameters
+        function.restype = result
+        return function
+
+    open_game = bind("open", handle, ffi.c_char_p)
+    close = bind("close", None, handle)
+    tick = bind("tick", integer, handle, unsigned)
+    pause = bind("set_paused", None, handle, ffi.c_bool)
+    click = bind("click", None, handle, integer, integer)
+    key = bind("key", None, handle, unsigned)
+    read = bind("read_rgba", integer, handle, ffi.c_void_p, ffi.c_size_t)
+    pixels = (ffi.c_ubyte * (640 * 480 * 4))()
+
+    with TemporaryDirectory(prefix="rnscripter-pause-") as directory:
+        (Path(directory) / "0.txt").write_text(
+            "*define\ngame\n*start\nbg #102030,1\nwait 300\nbg #224466,1\n"
+            "click\nbg #446688,1\nclick\nend\n",
+            encoding="ascii",
+        )
+        game = open_game(os.fsencode(directory))
+        assert game, "could not start RNScripter Host"
+
+        def first_pixel():
+            assert read(game, pixels, len(pixels)) == 0
+            return bytes(pixels[:4]).hex()
+
+        try:
+            assert tick(game, 0) == 1 and first_pixel() == "102030ff"
+            assert tick(game, 100) == 0
+            pause(game, True)
+            assert tick(game, 1000) == 0 and first_pixel() == "102030ff"
+            pause(game, False)
+            assert tick(game, 199) == 0
+            assert tick(game, 1) == 1 and first_pixel() == "224466ff"
+
+            click(game, 40, 40)
+            pause(game, True)
+            click(game, 40, 40)
+            key(game, 13)
+            assert tick(game, 1000) == 0 and first_pixel() == "224466ff"
+            pause(game, False)
+            assert tick(game, 0) == 0
+            click(game, 40, 40)
+            assert tick(game, 16) == 1 and first_pixel() == "446688ff"
+        finally:
+            close(game)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: python3 rnscripter_pause.py PATH_TO_RNSCRIPTER_HOST_DYLIB")
+    verify_pause(sys.argv[1])

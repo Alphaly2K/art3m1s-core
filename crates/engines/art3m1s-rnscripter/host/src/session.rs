@@ -53,6 +53,7 @@ pub(crate) struct Session {
     audio: Playback,
     saves: Option<Saves>,
     started: bool,
+    paused: bool,
     vm: Vm<'static>,
     translation: Arc<Mutex<Translation>>,
     now: u64,
@@ -106,6 +107,7 @@ impl Session {
             audio: Playback::new(),
             saves: None,
             started: false,
+            paused: false,
             vm,
             translation,
             now: 0,
@@ -171,6 +173,9 @@ impl Session {
     }
 
     pub fn tick(&mut self, delta_ms: u32) -> Result<i32, String> {
+        if self.paused {
+            return Ok(0);
+        }
         self.started = true;
         if self.menu.is_none() && !self.dialogue_hidden && self.wait != Wait::End {
             self.now = self.now.saturating_add(u64::from(delta_ms));
@@ -321,6 +326,9 @@ impl Session {
     }
 
     pub fn move_pointer(&mut self, x: i32, y: i32) {
+        if self.paused {
+            return;
+        }
         if !self.pointer_in_stage(x, y) {
             self.set_host_pointer_position(x, y);
             return;
@@ -395,6 +403,9 @@ impl Session {
     }
 
     pub fn pointer_button(&mut self, button: u32, pressed: bool, x: i32, y: i32) {
+        if self.paused {
+            return;
+        }
         let index = match button {
             1 => 0,
             2 => 1,
@@ -442,6 +453,9 @@ impl Session {
     }
 
     pub fn click(&mut self, x: i32, y: i32) {
+        if self.paused {
+            return;
+        }
         if self.restore_dialogue_window() {
             return;
         }
@@ -641,7 +655,7 @@ impl Session {
     }
 
     pub fn key_event(&mut self, key: u32, pressed: bool) {
-        if key > 0xff {
+        if self.paused || key > 0xff {
             return;
         }
         let fresh_press = if pressed {
@@ -714,6 +728,9 @@ impl Session {
     }
 
     pub fn key(&mut self, key: u32) {
+        if self.paused {
+            return;
+        }
         if self.restore_dialogue_window() {
             return;
         }
@@ -754,7 +771,7 @@ impl Session {
     }
 
     pub fn wheel(&mut self, up: bool) {
-        if self.dialogue_hidden {
+        if self.paused || self.dialogue_hidden {
             return;
         }
         if self.menu.is_some() {
@@ -770,6 +787,7 @@ impl Session {
     }
 
     pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
         if paused {
             if matches!(
                 self.wait,

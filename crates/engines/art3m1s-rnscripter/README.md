@@ -19,8 +19,10 @@ Build the macOS Host library with the same checkout.
 cargo build --locked --manifest-path "$adapter/host/Cargo.toml"
 ```
 
-The Host library provides the `arns_*` session API. Configure the save directory and translations before the first tick. The tick result identifies a new frame (`1`) or end of play (`2`). Read a new frame into a buffer of `width × height × 4` bytes. Use `0` elapsed milliseconds for the first tick after a pause.
+The Host library provides the `arns_*` session API. Configure the save directory and translations before the first tick. The tick result identifies a new frame (`1`) or end of play (`2`). Read a new frame into a buffer of `width × height × 4` bytes. While paused, ticks return `0` and game input is ignored. Use `0` elapsed milliseconds for the first tick after resuming.
 
 On macOS, the Host may attach a stage-sized BGRA IOSurface with `arns_attach_iosurface`. Call `arns_present` to publish the latest rendered frame, then notify the texture consumer after it returns zero. The Host can present the last frame after reattaching while paused. Detach with `arns_detach_iosurface` or close the session before releasing or reusing the surface. RGBA readback is available without an attached surface.
 
 After a tick, `arns_take_fullscreen_request` returns `1` for fullscreen, `0` for windowed, or `-1` if there is no request. Apply the request using the Host’s window rules before the next tick. Supply the current window state with `arns_set_fullscreen` at startup and after window changes.
+
+On a macOS host with Metal, run `python3 tools/host-smoke/rnscripter_pause.py PATH_TO_RNSCRIPTER_HOST_DYLIB` from the Core repository root to verify pause and resume through the session API. The check generates its own script.

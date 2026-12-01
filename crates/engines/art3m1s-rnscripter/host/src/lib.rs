@@ -373,7 +373,8 @@ pub unsafe extern "C" fn arns_set_save_directory(
     })
 }
 
-/// Pause or resume playback. The caller controls the clock passed to `arns_tick`.
+/// Pause or resume the script and audio. Ticks and input are ignored while paused.
+/// Pass only active playback time to `arns_tick` after resuming.
 #[unsafe(no_mangle)]
 pub extern "C" fn arns_set_paused(handle: *mut c_void, paused: bool) {
     ffi((), || {
