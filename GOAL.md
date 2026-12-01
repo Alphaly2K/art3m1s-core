@@ -23,6 +23,7 @@
 - RNScripter 的 `mesbox`、`yesnobox` 和 `okcancelbox` 标题及正文共用每游戏翻译。macOS 原生验证了运行中启用在线翻译、界面等待时更新译文、空译文时显示原文以及确认框默认拒绝。
 - RNScripter 支持 `puttext` 在条件分支中显示字符串变量。原生 Metal 验证覆盖同一字符串内的点击与翻页等待，以及每段对话接收在线译文。VM 存档测试覆盖在两个等待点恢复后继续显示已经求值的字符串。
 - RNScripter 在画面留白和窗口外清除鼠标高亮。Flutter 与 macOS Host 的原生回归测试核对了边缘按钮的颜色变化、留白点击返回空白命中及脚本读取上一个有效鼠标坐标。
+- RNScripter 支持 `autosaveoff` 和 `savepoint`。macOS 原生 Host 写入两个存档槽并重新打开会话，分别恢复到本页对白首次显示和脚本指定的存档点。
 
 ## 待办
 
