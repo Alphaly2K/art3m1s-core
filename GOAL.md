@@ -18,4 +18,5 @@
 ## 待办
 
 1. 以实际发行游戏补齐跨平台验证。覆盖着色器与 E-Mote、输入与窗口行为、A/B BGM、存档恢复和会话切换。按各平台的实际发行配置核对渲染、设备音频和包内依赖。
-2. 评估并接入 OnscripterYuri、xsystem35-sdl2 和 xsystem4。先明确组合发行与各发布渠道的许可，再用 OnscripterYuri 验证导入、首帧、输入、PCM、Host 文件与存档，以及退出重开。xsystem35-sdl2 优先验证软件帧输出。xsystem4 单独验证 Host 管理 OpenGL 渲染的边界。
+2. 用独立适配 crate 接入 RNScripter。先验证游戏导入、通用绘制命令、选项输入和每游戏翻译补丁，再覆盖 Host 文件、音频、存档和会话恢复。构建使用可复现的 RNScripter 版本。
+3. 评估 xsystem35-sdl2 和 xsystem4 的接入及发行方式。xsystem35-sdl2 优先验证软件帧输出。xsystem4 单独验证 Host 管理 OpenGL 渲染的边界。
