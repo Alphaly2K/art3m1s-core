@@ -2,6 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod choices;
+
+pub use choices::{ChoiceArea, InteractiveFrame};
+
 use std::collections::HashSet;
 
 use art3m1s_render::host::{DrawPass, FrameTexture, SceneFrame};
@@ -44,6 +48,18 @@ pub fn project_frame<'a>(
     extent: Extent2D,
     assets: &'a impl FrameAssets,
 ) -> Result<SceneFrame<'a>, String> {
+    Ok(project_interactive_frame(scene, extent, assets, &[], None)?.frame)
+}
+
+/// Project the scene and its choice hit areas in script coordinates.
+/// Pass the current `Yield::Choice` labels as `options`, or an empty slice.
+pub fn project_interactive_frame<'a>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a impl FrameAssets,
+    options: &[String],
+    focused: Option<usize>,
+) -> Result<InteractiveFrame<'a>, String> {
     let mut scope = Projection {
         assets,
         frame: SceneFrame {
@@ -107,10 +123,14 @@ pub fn project_frame<'a>(
     if !scene.window_behind_sprites {
         scope.upper_layers(scene)?;
     }
+    let choice_areas = scope.choices(scene, extent, options, focused);
     if let (Some(path), Some(button)) = (&scene.button_atlas, scene.selected_button) {
         scope.button(path, button)?;
     }
-    Ok(scope.frame)
+    Ok(InteractiveFrame {
+        frame: scope.frame,
+        choice_areas,
+    })
 }
 
 struct Projection<'a, A> {

@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use art3m1s_render::backend::metal::MetalBackend;
+use art3m1s_render::host::FrameTextures;
+use art3m1s_render::{Extent2D, FrameTarget, GpuBackend};
+use art3m1s_rnscripter::{ChoiceArea, FrameAssets, ImageSource, project_interactive_frame};
+use rnscripter::{
+    Background, ImageSpec, ImageTransparency, Input, Program, Scene, ScriptEncoding, ScriptFormat,
+    SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
+};
+
+use crate::assets::Assets;
+
+const MAX_REQUESTS_PER_TICK: usize = 32;
+const INSTRUCTION_BUDGET: usize = 2048;
+
+#[derive(Default, PartialEq, Eq)]
+enum Wait {
+    #[default]
+    Budget,
+    Advance,
+    Button,
+    Choice(Vec<String>),
+    Timer,
+    System,
+    End,
+}
+
+pub(crate) struct Session {
+    gpu: MetalBackend,
+    textures: FrameTextures,
+    pub extent: Extent2D,
+    assets: Assets,
+    vm: Vm<'static>,
+    now: u64,
+    input: Option<Input>,
+    last_key: Option<u32>,
+    wait: Wait,
+    focused: Option<usize>,
+    choices: Vec<ChoiceArea>,
+    rendered: Option<Scene>,
+    dirty: bool,
+}
+
+impl Session {
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let assets = Assets::new(root)?;
+        let files = std::fs::read_dir(root)
+            .map_err(|error| error.to_string())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        let (format, script) = read_script_bundle(
+            files.iter().filter_map(|name| name.to_str()),
+            None,
+            |name| assets.read(name),
+        )
+        .map_err(|error| error.to_string())?;
+        let encoding = if format == ScriptFormat::Plain && std::str::from_utf8(&script).is_ok() {
+            ScriptEncoding::Utf8
+        } else {
+            ScriptEncoding::ShiftJis
+        };
+        let program =
+            Program::from_bytes(&script, format, encoding).map_err(|error| error.to_string())?;
+        let (width, height) = program.screen_size();
+        Ok(Self {
+            gpu: MetalBackend::new(width, height)?,
+            textures: FrameTextures::default(),
+            extent: Extent2D::new(width, height),
+            assets,
+            vm: Vm::from_owned(program),
+            now: 0,
+            input: None,
+            last_key: None,
+            wait: Wait::Budget,
+            focused: None,
+            choices: Vec::new(),
+            rendered: None,
+            dirty: true,
+        })
+    }
+
+    pub fn tick(&mut self, delta_ms: u32) -> Result<i32, String> {
+        self.now = self.now.saturating_add(u64::from(delta_ms));
+        let wait = self.run()?;
+        self.last_key = None;
+        if wait != self.wait {
+            self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
+            self.wait = wait;
+            self.dirty = true;
+        }
+        if self.wait == Wait::End {
+            return Ok(2);
+        }
+        let scene = self.vm.scene();
+        if !self.dirty && self.rendered.as_ref() == Some(scene) {
+            return Ok(0);
+        }
+        let options = match &self.wait {
+            Wait::Choice(labels) => labels.as_slice(),
+            _ => &[],
+        };
+        let display = self.with_default_text_window(scene);
+        let projection = project_interactive_frame(
+            display.as_ref().unwrap_or(scene),
+            self.extent,
+            &self.assets,
+            options,
+            self.focused,
+        )?;
+        self.gpu.begin_access();
+        let result = self
+            .textures
+            .draw(&mut self.gpu, FrameTarget::Main, projection.frame);
+        self.gpu.end_access();
+        result?;
+        self.choices = projection.choice_areas;
+        self.rendered = Some(scene.clone());
+        self.dirty = false;
+        Ok(1)
+    }
+
+    pub fn read_rgba(&mut self, capacity: usize) -> Result<Vec<u8>, String> {
+        if self.rendered.is_none() {
+            return Err("no frame has been drawn".into());
+        }
+        if capacity < self.extent.rgba8_len().ok_or("frame size overflow")? {
+            return Err("pixel buffer is too small".into());
+        }
+        self.gpu.readback_owned(FrameTarget::Main, self.extent)
+    }
+
+    pub fn click(&mut self, x: i32, y: i32) {
+        self.vm.set_pointer_position([x, y]);
+        let choice = self
+            .choices
+            .iter()
+            .rev()
+            .find(|area| area.contains(x, y))
+            .map(|area| area.input);
+        self.input = match self.wait {
+            Wait::Choice(_) => choice,
+            Wait::Button => choice.or_else(|| {
+                let id = self
+                    .vm
+                    .scene()
+                    .buttons
+                    .iter()
+                    .find(|button| button.contains(x, y))
+                    .map_or(0, |button| button.id);
+                Some(Input::Button(id))
+            }),
+            Wait::Advance | Wait::System | Wait::Timer => Some(Input::Advance),
+            Wait::Budget | Wait::End => None,
+        };
+    }
+
+    pub fn key(&mut self, key: u32) {
+        self.last_key = Some(key);
+        match (&self.wait, key) {
+            (Wait::Choice(labels), 38 | 40) if !labels.is_empty() => {
+                let current = self.focused.unwrap_or(0);
+                self.focused = Some(if key == 38 {
+                    current.checked_sub(1).unwrap_or(labels.len() - 1)
+                } else {
+                    (current + 1) % labels.len()
+                });
+                self.dirty = true;
+            }
+            (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
+            (Wait::Button, 27) => self.input = Some(Input::Button(-1)),
+            (Wait::Advance | Wait::System | Wait::Timer, 13 | 32) => {
+                self.input = Some(Input::Advance)
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_translation(&mut self, values: HashMap<String, String>) {
+        self.vm
+            .set_text_translator(move |text| values.get(text).cloned());
+        self.dirty = true;
+    }
+
+    fn run(&mut self) -> Result<Wait, String> {
+        for _ in 0..MAX_REQUESTS_PER_TICK {
+            let wait = self
+                .vm
+                .run(self.now, self.input.take(), INSTRUCTION_BUDGET)
+                .map_err(|error| error.to_string())?;
+            let request = match wait {
+                Yield::Budget => Request::Wait(Wait::Budget),
+                Yield::Advance => Request::Wait(Wait::Advance),
+                Yield::Button => Request::Wait(Wait::Button),
+                Yield::Choice(labels) => Request::Wait(Wait::Choice(labels.to_vec())),
+                Yield::Timer { .. } => Request::Wait(Wait::Timer),
+                Yield::End | Yield::System(SystemRequest::End) => Request::Wait(Wait::End),
+                Yield::Message { .. } | Yield::System(_) => Request::Wait(Wait::System),
+                Yield::FileExists(path) => Request::File(path.to_owned(), false),
+                Yield::ImageAccess(path) => Request::File(path.to_owned(), true),
+                Yield::CheckKey(name) => Request::Keys(name.to_ascii_lowercase()),
+                Yield::MovePointer(position) => Request::Pointer(position),
+                Yield::SpriteSize(sprite) => Request::Sprite(Box::new(sprite.clone())),
+                Yield::SaveSlotExists(_) => Request::Input(Input::SaveSlotExists(false)),
+                Yield::SaveSlotTime(_) => Request::Input(Input::SaveSlotTime(None)),
+                Yield::SaveSlotCaption(_) => Request::EmptySaveCaption,
+                Yield::ReadCsv(path) => Request::ReadCsv(path.to_owned()),
+                Yield::SaveSlot { write: false, .. } => Request::Input(Input::Advance),
+                Yield::LocalClock => {
+                    return Err("local calendar clock is unavailable in this host".into());
+                }
+                Yield::SaveSlot { write: true, .. } | Yield::WriteCsv { .. } => {
+                    return Err("script storage is unavailable in this host".into());
+                }
+            };
+            self.assets
+                .set_archives(self.vm.archive_enabled(), self.vm.sar_paths())?;
+            self.vm.take_audio();
+            match request {
+                Request::Wait(wait) => return Ok(wait),
+                Request::File(path, image) => {
+                    let exists = self.assets.read(&path).is_ok_and(|bytes| !bytes.is_empty());
+                    self.input = Some(if image {
+                        Input::ImageAccessed(exists)
+                    } else {
+                        Input::FileExists(exists)
+                    });
+                }
+                Request::Keys(name) => {
+                    let pressed = matches!(
+                        (name.as_str(), self.last_key),
+                        ("return", Some(13))
+                            | ("escape", Some(27))
+                            | ("space", Some(32))
+                            | ("up", Some(38))
+                            | ("down", Some(40))
+                    );
+                    self.input = Some(Input::KeyPressed(pressed));
+                }
+                Request::Pointer(position) => {
+                    self.vm.set_pointer_position(position);
+                    self.input = Some(Input::Advance);
+                }
+                Request::Sprite(sprite) => {
+                    let size = if sprite.multiline_text.is_some()
+                        || rnscripter::TextImageSpec::is_tagged(&sprite.image)
+                    {
+                        self.assets
+                            .image(ImageSource::Text(&sprite))
+                            .map(|texture| [texture.extent.width, texture.extent.height])
+                    } else {
+                        let image = ImageSpec::parse(&sprite.image, ImageTransparency::KeyTopLeft)?;
+                        self.assets
+                            .image(ImageSource::Raster(image))
+                            .map(|texture| {
+                                [
+                                    texture.extent.width / u32::from(image.cells),
+                                    texture.extent.height,
+                                ]
+                            })
+                    };
+                    self.input = Some(Input::SpriteSize(size.unwrap_or_default()));
+                }
+                Request::Input(input) => self.input = Some(input),
+                Request::EmptySaveCaption => self.vm.provide_save_caption(None),
+                Request::ReadCsv(path) => self
+                    .vm
+                    .provide_csv(&self.assets.read(&path)?)
+                    .map_err(|error| error.to_string())?,
+            }
+        }
+        Ok(Wait::Budget)
+    }
+
+    fn with_default_text_window(&self, scene: &Scene) -> Option<Scene> {
+        if scene.text_window.is_some()
+            || !scene.text_window_visible
+            || matches!(self.wait, Wait::Choice(_))
+        {
+            return None;
+        }
+        let [width, height] = [self.extent.width as i32, self.extent.height as i32];
+        let top = (height - 124).max(0);
+        let mut display = scene.clone();
+        display.text_window = Some(TextWindow {
+            origin: [24, top + 8],
+            grid: [((width - 48) / 20).max(1), 4],
+            font_size: [20; 2],
+            spacing: [0, 4],
+            char_delay_ms: 0,
+            bold: false,
+            shadow: true,
+            surface: Background::Color([12, 20, 30]),
+            bounds: [16, top, (width - 16).max(16), height.saturating_sub(1)],
+            bounds_image: None,
+        });
+        Some(display)
+    }
+}
+
+enum Request {
+    Wait(Wait),
+    File(String, bool),
+    Keys(String),
+    Pointer([i32; 2]),
+    Sprite(Box<rnscripter::Sprite>),
+    Input(Input),
+    EmptySaveCaption,
+    ReadCsv(String),
+}

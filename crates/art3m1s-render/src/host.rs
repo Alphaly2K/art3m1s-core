@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::{
     DrawList, Extent2D, FrameTarget, GpuBackend, RenderRegion, ShaderEffect, TextureData,
@@ -105,6 +106,7 @@ pub struct FrameTexture<'a> {
 
 pub enum FramePixels<'a> {
     Rgba8(Cow<'a, [u8]>),
+    SharedRgba8(Arc<[u8]>),
     LumaAlpha8(&'a [u8]),
     Bgra8 { bytes: &'a [u8], mipmapped: bool },
 }
@@ -116,6 +118,7 @@ impl FramePixels<'_> {
         };
         match self {
             Self::Rgba8(bytes) => bytes.len() == len,
+            Self::SharedRgba8(bytes) => bytes.len() == len,
             Self::LumaAlpha8(bytes) => bytes.len() == len / 2,
             Self::Bgra8 { bytes, .. } => bytes.len() == len,
         }
@@ -124,6 +127,7 @@ impl FramePixels<'_> {
     fn rgba(&self) -> Cow<'_, [u8]> {
         match self {
             Self::Rgba8(bytes) => Cow::Borrowed(bytes),
+            Self::SharedRgba8(bytes) => Cow::Borrowed(bytes),
             Self::Bgra8 { bytes, .. } => Cow::Owned(
                 bytes
                     .chunks_exact(4)

@@ -95,3 +95,102 @@ end
     let frame = project_frame(&scene, size, &SyntheticAssets).unwrap();
     assert_eq!(ids(&frame.draw.commands), [1, 2, 3, 5, 6, 4]);
 }
+
+#[test]
+fn translated_standard_choice_uses_the_rendered_label_width_and_original_index() {
+    use art3m1s_rnscripter::project_interactive_frame;
+    use rnscripter::Input;
+
+    let program = Program::parse(
+        r#"*start
+select "A",*first,"B",*second
+*first
+mov %1,1
+end
+*second
+mov %1,2
+end
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&program);
+    let Yield::Choice(options) = vm.run(0, None, 100).unwrap() else {
+        panic!("expected a standard choice");
+    };
+    let source = options.to_vec();
+    vm.set_text_translator(|text| (text == "A").then(|| "AAAA".to_owned()));
+    let Yield::Choice(options) = vm.run(0, None, 100).unwrap() else {
+        panic!("expected a translated choice");
+    };
+    let translated = options.to_vec();
+    let size = Extent2D::new(320, 240);
+    let original =
+        project_interactive_frame(vm.scene(), size, &SyntheticAssets, &source, None).unwrap();
+    let localized =
+        project_interactive_frame(vm.scene(), size, &SyntheticAssets, &translated, Some(0))
+            .unwrap();
+    let [x, y, width, _] = original.choice_areas[0].rect;
+    let check = [x + width + 1, y + 5];
+    assert_eq!(original.choice_at(check[0], check[1]), None);
+    let input = localized.choice_at(check[0], check[1]);
+    assert_eq!(input, Some(Input::Choose(0)));
+    assert_eq!(
+        localized
+            .frame
+            .draw
+            .commands
+            .iter()
+            .filter(|draw| draw.texture == TextureId(6))
+            .count(),
+        4
+    );
+    assert_eq!(vm.run(0, input, 100).unwrap(), Yield::End);
+    assert_eq!(vm.number(1), 1);
+}
+
+#[test]
+fn translated_custom_choice_uses_its_script_position_and_button_id() {
+    use art3m1s_rnscripter::project_interactive_frame;
+    use rnscripter::Input;
+
+    let program = Program::parse(
+        r#"*start
+setwindow 10,20,16,5,16,18,0,2,0,0,0,#ffffff,0,0,319,239
+csel "A",*first
+*customsel
+cselbtn 0,33,120,17
+selectbtnwait %1
+if %1=33 cselgoto 0
+end
+*first
+mov %2,1
+end
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&program);
+    assert_eq!(vm.run(0, None, 100).unwrap(), Yield::Button);
+    let size = Extent2D::new(320, 240);
+    let original =
+        project_interactive_frame(vm.scene(), size, &SyntheticAssets, &[], None).unwrap();
+    vm.set_text_translator(|text| (text == "A").then(|| "AAAA".to_owned()));
+    let localized =
+        project_interactive_frame(vm.scene(), size, &SyntheticAssets, &[], None).unwrap();
+    let [x, y, width, _] = original.choice_areas[0].rect;
+    assert_eq!([x, y], [120, 17]);
+    let check = [x + width + 1, y + 5];
+    assert_eq!(original.choice_at(check[0], check[1]), None);
+    let input = localized.choice_at(check[0], check[1]);
+    assert_eq!(input, Some(Input::Button(33)));
+    let glyphs: Vec<_> = localized
+        .frame
+        .draw
+        .commands
+        .iter()
+        .filter(|draw| draw.texture == TextureId(6))
+        .collect();
+    assert_eq!(glyphs.len(), 4);
+    assert_eq!(glyphs[0].transform.translation.to_array(), [122., 20.]);
+    assert_eq!(vm.run(0, input, 100).unwrap(), Yield::End);
+    assert_eq!(vm.number(2), 1);
+}
