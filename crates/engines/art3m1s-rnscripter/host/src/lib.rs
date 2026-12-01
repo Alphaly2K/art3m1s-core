@@ -159,6 +159,16 @@ pub extern "C" fn arns_height(handle: *mut c_void) -> u32 {
     ffi(0, || call(handle, |session| Ok(session.extent.height)))
 }
 
+/// Take the pending window request. Returns 1 for fullscreen, 0 for windowed or -1 if absent.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_take_fullscreen_request(handle: *mut c_void) -> i32 {
+    ffi(-1, || {
+        call(handle, |session| {
+            Ok(session.take_fullscreen_request().map_or(-1, i32::from))
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn arns_tick(handle: *mut c_void, delta_ms: u32) -> i32 {
     ffi(-1, || call(handle, move |session| session.tick(delta_ms)))

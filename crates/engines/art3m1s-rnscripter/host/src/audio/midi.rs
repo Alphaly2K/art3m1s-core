@@ -11,7 +11,7 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 
-use super::{MAX_SAMPLES, Mixer, Track};
+use super::{Fade, MAX_SAMPLES, Mixer, Track};
 
 #[link(name = "AVFAudio", kind = "framework")]
 unsafe extern "C" {}
@@ -65,6 +65,7 @@ struct Request {
     path: String,
     repeat: bool,
     loop_start: usize,
+    fade: Option<Fade>,
 }
 
 #[derive(Default)]
@@ -126,7 +127,8 @@ impl Worker {
                     }
                     match result {
                         Ok(Some(samples)) => {
-                            let track = Track::new(samples, request.repeat, request.loop_start);
+                            let track = Track::new(samples, request.repeat, request.loop_start)
+                                .with_fade(request.fade);
                             // Publish while holding the queue lock, so Stop and Play can retire it atomically.
                             let previous = mixer
                                 .lock()
@@ -159,6 +161,7 @@ impl Worker {
         path: &str,
         repeat: bool,
         loop_start: usize,
+        fade: Option<Fade>,
     ) -> Result<(), String> {
         let (state, ready) = &*self.queue;
         let mut queue = state.lock().map_err(|_| "MIDI worker is unavailable")?;
@@ -168,6 +171,7 @@ impl Worker {
             path: path.into(),
             repeat,
             loop_start,
+            fade,
         });
         ready.notify_one();
         drop(queue);
@@ -334,10 +338,10 @@ mod tests {
             Ok(Some(vec![f32::from(id) / 10.0]))
         })
         .unwrap();
-        worker.prepare(vec![1], "first", true, 0).unwrap();
+        worker.prepare(vec![1], "first", true, 0, None).unwrap();
         assert_eq!(active.recv_timeout(timeout).unwrap(), 1);
-        worker.prepare(vec![2], "queued", true, 0).unwrap();
-        worker.prepare(vec![3], "latest", true, 0).unwrap();
+        worker.prepare(vec![2], "queued", true, 0, None).unwrap();
+        worker.prepare(vec![3], "latest", true, 0, None).unwrap();
         release.send(()).unwrap();
         assert!(cancelled_status.recv_timeout(timeout).unwrap());
         assert_eq!(active.recv_timeout(timeout).unwrap(), 3);
@@ -358,9 +362,9 @@ mod tests {
             mixer.mix(&mut output);
             assert_eq!(output, [0.3]);
         }
-        worker.prepare(vec![4], "stopped", true, 0).unwrap();
+        worker.prepare(vec![4], "stopped", true, 0, None).unwrap();
         assert_eq!(active.recv_timeout(timeout).unwrap(), 4);
-        worker.prepare(vec![5], "discarded", true, 0).unwrap();
+        worker.prepare(vec![5], "discarded", true, 0, None).unwrap();
         worker.cancel();
         mixer.lock().unwrap().bgm = None;
         release.send(()).unwrap();

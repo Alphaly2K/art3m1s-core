@@ -24,6 +24,7 @@ pub(crate) struct Playback {
     rate: usize,
     channels: usize,
     midi: Option<midi::Worker>,
+    next_bgm_fade_ms: u32,
 }
 
 impl Playback {
@@ -35,6 +36,7 @@ impl Playback {
             rate: 0,
             channels: 0,
             midi: None,
+            next_bgm_fade_ms: 0,
         }
     }
 
@@ -91,6 +93,12 @@ impl Playback {
         repeat: bool,
         offset_ms: u32,
     ) -> Result<(), String> {
+        let fade = Fade::new(
+            std::mem::take(&mut self.next_bgm_fade_ms),
+            self.rate,
+            self.channels,
+            false,
+        );
         let bytes = assets.read(path)?;
         check_source_size(&bytes)?;
         let loop_start = (u64::from(offset_ms) * self.rate as u64 / 1000) as usize * self.channels;
@@ -106,13 +114,13 @@ impl Playback {
                 .midi
                 .as_ref()
                 .unwrap()
-                .prepare(bytes, path, repeat, loop_start);
+                .prepare(bytes, path, repeat, loop_start, fade);
         }
         let samples = decode(bytes, self.rate, self.channels)?;
         self.mixer
             .lock()
             .map_err(|_| "audio mixer is unavailable")?
-            .bgm = Some(Track::new(samples, repeat, loop_start));
+            .bgm = Some(Track::new(samples, repeat, loop_start).with_fade(fade));
         Ok(())
     }
 
@@ -143,6 +151,7 @@ impl Playback {
             event,
             AudioEvent::Bgm { .. }
                 | AudioEvent::BgmLoopPoint { .. }
+                | AudioEvent::BgmFadeOut { .. }
                 | AudioEvent::StopBgm
                 | AudioEvent::StopAll
         ) && let Some(midi) = &self.midi
@@ -226,9 +235,23 @@ impl Playback {
                 mixer.waves.remove(&channel);
                 mixer.loaded.remove(&channel);
             }
-            AudioEvent::StopBgm => mixer.bgm = None,
+            AudioEvent::BgmFadeIn { duration_ms } => self.next_bgm_fade_ms = duration_ms,
+            AudioEvent::BgmFadeOut { duration_ms } => {
+                let fade = Fade::new(duration_ms, self.rate, self.channels, true);
+                if let (Some(track), Some(fade)) = (&mut mixer.bgm, fade) {
+                    let gain = track.fade.as_ref().map_or(1.0, Fade::gain);
+                    track.fade = Some(Fade { from: gain, ..fade });
+                } else {
+                    mixer.bgm = None;
+                }
+            }
+            AudioEvent::StopBgm => {
+                self.next_bgm_fade_ms = 0;
+                mixer.bgm = None;
+            }
             AudioEvent::StopLoopBgm => mixer.loop_bgm = None,
             AudioEvent::StopAll => {
+                self.next_bgm_fade_ms = 0;
                 mixer.bgm = None;
                 mixer.loop_bgm = None;
                 mixer.waves.clear();
@@ -296,7 +319,7 @@ impl Mixer {
         if self
             .bgm
             .as_mut()
-            .is_some_and(|track| !track.mix(output, gain[AudioBus::Music.index()]).1)
+            .is_some_and(|track| !track.mix_bgm(output, gain[AudioBus::Music.index()]))
         {
             self.bgm = None;
         }
@@ -329,12 +352,39 @@ fn wave_bus(channel: u16) -> AudioBus {
     }
 }
 
+struct Fade {
+    from: f32,
+    to: f32,
+    frames: usize,
+    position: usize,
+    channels: usize,
+}
+
+impl Fade {
+    fn new(duration_ms: u32, rate: usize, channels: usize, fade_out: bool) -> Option<Self> {
+        let frames = (u64::from(duration_ms) * rate as u64 / 1000) as usize;
+        (frames > 0 && channels > 0).then_some(Self {
+            from: if fade_out { 1.0 } else { 0.0 },
+            to: if fade_out { 0.0 } else { 1.0 },
+            frames,
+            position: 0,
+            channels,
+        })
+    }
+
+    fn gain(&self) -> f32 {
+        let progress = self.position as f32 / self.frames as f32;
+        self.from + (self.to - self.from) * progress
+    }
+}
+
 struct Track {
     samples: Vec<f32>,
     cursor: usize,
     loop_start: usize,
     repeat: bool,
     gain: Option<f32>,
+    fade: Option<Fade>,
 }
 
 impl Track {
@@ -350,6 +400,38 @@ impl Track {
             loop_start,
             repeat,
             gain: None,
+            fade: None,
+        }
+    }
+
+    fn with_fade(mut self, fade: Option<Fade>) -> Self {
+        self.fade = fade;
+        self
+    }
+
+    fn mix_bgm(&mut self, output: &mut [f32], gain: f32) -> bool {
+        let Some(mut fade) = self.fade.take() else {
+            return self.mix(output, gain).1;
+        };
+        let fade_samples = (fade.frames - fade.position)
+            .saturating_mul(fade.channels)
+            .min(output.len());
+        let output = if fade.to == 0.0 {
+            &mut output[..fade_samples]
+        } else {
+            output
+        };
+        let (written, playing) = self.mix(output, gain);
+        for samples in output[..written.min(fade_samples)].chunks_mut(fade.channels) {
+            let gain = fade.gain();
+            samples.iter_mut().for_each(|sample| *sample *= gain);
+            fade.position += 1;
+        }
+        if fade.position < fade.frames {
+            self.fade = Some(fade);
+            playing
+        } else {
+            playing && fade.to != 0.0
         }
     }
 
@@ -530,6 +612,32 @@ mod tests {
         sample.fill(0.0);
         mixer.mix(&mut sample);
         assert_eq!(sample, [0.125]);
+    }
+
+    #[test]
+    fn bgm_fade_preserves_stereo_gain_and_resumes_from_the_same_frame() {
+        let mut mixer = Mixer::new();
+        mixer.gain[AudioBus::Music.index()] = 0.5;
+        mixer.bgm =
+            Some(Track::new(vec![1.0, -1.0], true, 0).with_fade(Fade::new(4, 1_000, 2, false)));
+        let mut first = [0.0; 4];
+        mixer.mix(&mut first);
+        assert_eq!(first, [0.0, 0.0, 0.125, -0.125]);
+        mixer.paused = true;
+        let mut paused = [0.0; 8];
+        mixer.mix(&mut paused);
+        assert_eq!(paused, [0.0; 8]);
+        mixer.paused = false;
+        let mut resumed = [0.0; 6];
+        mixer.mix(&mut resumed);
+        assert_eq!(resumed, [0.25, -0.25, 0.375, -0.375, 0.5, -0.5]);
+
+        mixer.bgm.as_mut().unwrap().fade = Fade::new(2, 1_000, 2, true);
+        mixer.waves.insert(1, Track::new(vec![0.25, 0.25], true, 0));
+        let mut stopped = [0.0; 6];
+        mixer.mix(&mut stopped);
+        assert_eq!(stopped, [0.75, -0.25, 0.5, 0.0, 0.25, 0.25]);
+        assert!(mixer.bgm.is_none());
     }
 
     #[test]

@@ -26,7 +26,7 @@
 - RNScripter 支持 `autosaveoff` 和 `savepoint`。macOS 原生 Host 写入两个存档槽并重新打开会话，分别恢复到本页对白首次显示和脚本指定的存档点。
 - RNScripter 的 `rmenu` 脚本菜单项共用每游戏翻译。原生 Metal 验证覆盖菜单打开后更新译文、空译文回退原文、更新时保留选择，以及译文菜单项执行原脚本动作。
 - RNScripter 支持 `!sN`、`!sd`、`!wN` 和 `!dN`。macOS 原生验证覆盖逐字速度、点击跳过可取消的停顿、会话暂停后保留剩余等待时间，以及提交译文请求时只使用对话文本。
-- RNScripter 支持 `versionstr`，SDL 的版本菜单显示脚本提供的两行正文。macOS Host 使用合成项目验证了该命令之后的首帧输出。《Narcissu》的公开补丁脚本通过解析并越过该命令，启动仍需补齐 `mode_ext`。
+- RNScripter 支持 `versionstr`，SDL 的版本菜单显示脚本提供的两行正文。macOS Host 使用合成项目验证了该命令之后的首帧输出。日文《Narcissu》的公开补丁脚本已通过两级标题菜单并进入正文。RNScripter 支持 `mode_ext`、已读跳过、脚本请求全屏以及 BGM 淡入淡出。macOS Host 使用每游戏存档目录持久化已读位置。原生 Flutter 验证覆盖窗口请求顺序、全屏锁定和脚本等待窗口操作。混音测试覆盖立体声淡变、暂停恢复及并行音效。法文发行版的 Latin-1 编码已接入，仍在核对启动命令。
 
 ## 待办
 

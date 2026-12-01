@@ -100,6 +100,7 @@ impl Session {
                 self.vm.set_auto_mode(false, self.now);
                 self.set_skipping(true);
             }
+            SystemRequest::Fullscreen(enabled) => self.fullscreen_request = Some(enabled),
             SystemRequest::Lookback => self.show_history(0),
             SystemRequest::WindowErase => {
                 self.set_skipping(false);

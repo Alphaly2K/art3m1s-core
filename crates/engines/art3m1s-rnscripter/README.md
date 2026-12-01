@@ -7,7 +7,7 @@ From the Art3m1s Core repository root, point `RNSCRIPTER_SOURCE` to a Git reposi
 ```sh
 adapter=crates/engines/art3m1s-rnscripter
 git clone "$RNSCRIPTER_SOURCE" "$adapter/rnscripter"
-git -C "$adapter/rnscripter" checkout --detach b0d420293f956798a7292f0fe2993dcc0a6fd2fe
+git -C "$adapter/rnscripter" checkout --detach 2b082bf8594b566bc95933984607dfa8a255a9fd
 cargo test --locked --manifest-path "$adapter/Cargo.toml"
 ```
 
@@ -22,3 +22,5 @@ cargo build --locked --manifest-path "$adapter/host/Cargo.toml"
 The Host library provides the `arns_*` session API. Configure the save directory and translations before the first tick. The tick result identifies a new frame (`1`) or end of play (`2`). Read a new frame into a buffer of `width × height × 4` bytes. Use `0` elapsed milliseconds for the first tick after a pause.
 
 On macOS, the Host may attach a stage-sized BGRA IOSurface with `arns_attach_iosurface`. Call `arns_present` to publish the latest rendered frame, then notify the texture consumer after it returns zero. The Host can present the last frame after reattaching while paused. Detach with `arns_detach_iosurface` or close the session before releasing or reusing the surface. RGBA readback is available without an attached surface.
+
+After a tick, `arns_take_fullscreen_request` returns `1` for fullscreen, `0` for windowed, or `-1` if there is no request. Apply the request using the Host’s window rules before the next tick.

@@ -13,7 +13,7 @@ use art3m1s_rnscripter::{
 };
 use rnscripter::{
     Background, Button, ButtonKey, ImageSpec, ImageTransparency, Input, Program, Scene,
-    ScriptEncoding, ScriptFormat, SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
+    SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
 use rnscripter::host_io::{AssetRequest, Saves, local_time};
@@ -67,6 +67,7 @@ pub(crate) struct Session {
     menu: Option<MenuModal>,
     script_prompt: bool,
     dialogue_hidden: bool,
+    fullscreen_request: Option<bool>,
     skip_at: Option<u64>,
     wait: Wait,
     selected_choice: Option<usize>,
@@ -89,13 +90,8 @@ impl Session {
             |name| assets.read(name),
         )
         .map_err(|error| error.to_string())?;
-        let encoding = if format == ScriptFormat::Plain && std::str::from_utf8(&script).is_ok() {
-            ScriptEncoding::Utf8
-        } else {
-            ScriptEncoding::ShiftJis
-        };
         let program =
-            Program::from_bytes(&script, format, encoding).map_err(|error| error.to_string())?;
+            Program::from_bytes_auto(&script, format).map_err(|error| error.to_string())?;
         let (width, height) = program.screen_size();
         let translation = Arc::new(Mutex::new(Translation::default()));
         let lookup = Arc::clone(&translation);
@@ -124,6 +120,7 @@ impl Session {
             menu: None,
             script_prompt: false,
             dialogue_hidden: false,
+            fullscreen_request: None,
             skip_at: None,
             wait: Wait::Budget,
             selected_choice: None,
@@ -788,6 +785,10 @@ impl Session {
         self.audio.set_paused(paused);
     }
 
+    pub fn take_fullscreen_request(&mut self) -> Option<bool> {
+        self.fullscreen_request.take()
+    }
+
     pub fn set_translation(&mut self, values: HashMap<String, String>) {
         self.translation.lock().unwrap().replace_cache(values);
         self.vm.refresh_text_translations();
@@ -899,6 +900,11 @@ impl Session {
                     self.show_menu(menu);
                     self.script_prompt = true;
                     return Ok(Wait::System);
+                }
+                Request::System(SystemRequest::Fullscreen(enabled)) => {
+                    self.fullscreen_request = Some(enabled);
+                    self.input = Some(Input::Advance);
+                    return Ok(Wait::Budget);
                 }
                 Request::System(request) => {
                     self.handle_menu_request(request);
