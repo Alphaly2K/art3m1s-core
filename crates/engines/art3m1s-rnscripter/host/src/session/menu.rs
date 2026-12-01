@@ -61,7 +61,7 @@ impl Session {
         self.show_menu(menu);
     }
 
-    pub(super) fn handle_menu_request(&mut self, request: SystemRequest) -> bool {
+    pub(super) fn handle_menu_request(&mut self, request: SystemRequest) {
         match request {
             SystemRequest::Save if self.saves.is_none() || !self.vm.saving_allowed() => {}
             SystemRequest::Load if self.saves.is_none() => {}
@@ -80,8 +80,20 @@ impl Session {
                 self.set_skipping(true);
             }
             SystemRequest::Lookback => self.show_history(0),
-            SystemRequest::WindowErase => return false,
+            SystemRequest::WindowErase => {
+                self.set_skipping(false);
+                self.vm.set_auto_mode(false, self.now);
+                self.dialogue_hidden = true;
+                self.dirty = true;
+            }
         }
+    }
+
+    pub(super) fn restore_dialogue_window(&mut self) -> bool {
+        if !std::mem::take(&mut self.dialogue_hidden) {
+            return false;
+        }
+        self.return_from_menu();
         true
     }
 
@@ -128,7 +140,7 @@ impl Session {
 
     fn menu_action_enabled(&self, action: MenuAction) -> bool {
         match action {
-            MenuAction::EmptySlot | MenuAction::System(SystemRequest::WindowErase) => false,
+            MenuAction::EmptySlot => false,
             MenuAction::System(SystemRequest::Load) => self.saves.is_some(),
             _ => true,
         }
@@ -146,7 +158,7 @@ impl Session {
             MenuAction::System(request) => {
                 self.dismiss_menu();
                 self.handle_menu_request(request);
-                if self.menu.is_none() && self.wait == Wait::System {
+                if self.menu.is_none() && !self.dialogue_hidden && self.wait == Wait::System {
                     self.input = Some(Input::Advance);
                 }
             }

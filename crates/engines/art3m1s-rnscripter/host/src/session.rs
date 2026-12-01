@@ -60,6 +60,7 @@ pub(crate) struct Session {
     hovered_atlas: Option<Button>,
     release_pending: [bool; 2],
     menu: Option<MenuModal>,
+    dialogue_hidden: bool,
     skip_at: Option<u64>,
     wait: Wait,
     focused: Option<usize>,
@@ -113,6 +114,7 @@ impl Session {
             hovered_atlas: None,
             release_pending: [false; 2],
             menu: None,
+            dialogue_hidden: false,
             skip_at: None,
             wait: Wait::Budget,
             focused: None,
@@ -164,7 +166,7 @@ impl Session {
 
     pub fn tick(&mut self, delta_ms: u32) -> Result<i32, String> {
         self.started = true;
-        if self.menu.is_none() && self.wait != Wait::End {
+        if self.menu.is_none() && !self.dialogue_hidden && self.wait != Wait::End {
             self.now = self.now.saturating_add(u64::from(delta_ms));
             self.queue_skip_input();
             let has_input = self.input.is_some();
@@ -239,6 +241,9 @@ impl Session {
         if self.pointer == Some([x, y]) {
             return;
         }
+        if self.dialogue_hidden {
+            return;
+        }
         if self.menu.is_some() {
             if let Some(Input::Choose(index)) = self.choice_at(x, y) {
                 self.select_menu_row(index);
@@ -266,7 +271,7 @@ impl Session {
     }
 
     fn update_button_hover(&mut self) {
-        let hit = if self.wait == Wait::Button && self.menu.is_none() {
+        let hit = if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
             self.pointer.and_then(|[x, y]| self.hit_button(x, y))
         } else {
             None
@@ -286,6 +291,12 @@ impl Session {
             2 => 1,
             _ => return,
         };
+        if self.dialogue_hidden {
+            if pressed {
+                self.restore_dialogue_window();
+            }
+            return;
+        }
         if self.menu.is_some() {
             if pressed {
                 if button == 1 {
@@ -314,6 +325,9 @@ impl Session {
     }
 
     pub fn click(&mut self, x: i32, y: i32) {
+        if self.restore_dialogue_window() {
+            return;
+        }
         if self.menu.is_some() {
             if let Some(Input::Choose(index)) = self.choice_at(x, y) {
                 self.activate_menu_row(index);
@@ -434,7 +448,7 @@ impl Session {
             }
             false
         };
-        if self.wait == Wait::Button && self.menu.is_none() {
+        if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
             if let Some(input) = self.button_key_input(key) {
                 if fresh_press {
                     if self.vm.button_activates_on_press() {
@@ -477,6 +491,9 @@ impl Session {
     }
 
     pub fn key(&mut self, key: u32) {
+        if self.restore_dialogue_window() {
+            return;
+        }
         if self.menu.is_some() {
             self.menu_key(key);
             return;
@@ -508,6 +525,9 @@ impl Session {
     }
 
     pub fn wheel(&mut self, up: bool) {
+        if self.dialogue_hidden {
+            return;
+        }
         if self.menu.is_some() {
             self.move_menu_selection(up);
         } else if self.wait == Wait::Button {
@@ -613,14 +633,11 @@ impl Session {
             match request {
                 Request::Wait(wait) => return Ok(wait),
                 Request::System(request) => {
-                    if self.handle_menu_request(request) {
-                        if self.menu.is_some() {
-                            return Ok(Wait::System);
-                        }
-                        self.input = Some(Input::Advance);
-                    } else {
+                    self.handle_menu_request(request);
+                    if self.menu.is_some() || self.dialogue_hidden {
                         return Ok(Wait::System);
                     }
+                    self.input = Some(Input::Advance);
                 }
                 Request::File(path, image) => {
                     let exists = self.assets.read(&path).is_ok_and(|bytes| !bytes.is_empty());
@@ -715,6 +732,11 @@ impl Session {
     }
 
     fn display_scene(&self, scene: &Scene) -> Option<Scene> {
+        if self.dialogue_hidden {
+            let mut display = scene.clone();
+            display.text_window_visible = false;
+            return Some(display);
+        }
         let needs_window = scene.text_window.is_none()
             && scene.text_window_visible
             && !matches!(self.wait, Wait::Choice(_));
