@@ -196,19 +196,66 @@ impl Session {
             .map(|area| area.input);
         self.input = match self.wait {
             Wait::Choice(_) => choice,
-            Wait::Button => choice.or_else(|| {
-                let id = self
-                    .vm
-                    .scene()
-                    .buttons
-                    .iter()
-                    .find(|button| button.contains(x, y))
-                    .map_or(0, |button| button.id);
-                Some(Input::Button(id))
-            }),
+            Wait::Button => {
+                choice.or_else(|| Some(Input::Button(self.button_at(x, y).unwrap_or(0))))
+            }
             Wait::Advance | Wait::System | Wait::Timer => Some(Input::Advance),
             Wait::Budget | Wait::End => None,
         };
+    }
+
+    fn button_at(&self, x: i32, y: i32) -> Option<i32> {
+        let scene = self.vm.scene();
+        for button in &scene.sprite_buttons {
+            let Some(sprite) = scene.sprites.get(&button.sprite_slot) else {
+                continue;
+            };
+            let Some([width, height]) = self.sprite_size(sprite) else {
+                continue;
+            };
+            let [left, top] = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
+            if contains([left, top], [width, height], x, y) {
+                return Some(button.id);
+            }
+        }
+        if scene.text_buttons_enabled() {
+            let axis = scene.text_direction.inline_axis();
+            let hit = scene.position_dialogue(|glyph| {
+                if let Some(link) = glyph.link {
+                    let mut dimensions = glyph.size.map(|size| size.clamp(1, 256) as u32);
+                    dimensions[axis] = glyph.advance.max(0) as u32;
+                    if contains(glyph.origin, dimensions, x, y) {
+                        return Err(link.id);
+                    }
+                }
+                Ok(())
+            });
+            if let Err(id) = hit {
+                return Some(id);
+            }
+        }
+        scene
+            .buttons
+            .iter()
+            .find(|button| button.contains(x, y))
+            .map(|button| button.id)
+    }
+
+    fn sprite_size(&self, sprite: &rnscripter::Sprite) -> Option<[u32; 2]> {
+        let (source, cells) = if let Some(style) = &sprite.multiline_text {
+            (ImageSource::Text(sprite), style.colors.len() as u32)
+        } else if rnscripter::TextImageSpec::is_tagged(&sprite.image) {
+            let spec = rnscripter::TextImageSpec::parse(&sprite.image).ok()?;
+            (ImageSource::Text(sprite), spec.colors.len() as u32)
+        } else {
+            let spec = ImageSpec::parse(&sprite.image, ImageTransparency::KeyTopLeft).ok()?;
+            (ImageSource::Raster(spec), u32::from(spec.cells))
+        };
+        let texture = self.assets.image(source)?;
+        Some([
+            texture.extent.width.checked_div(cells)?,
+            texture.extent.height,
+        ])
     }
 
     pub fn key(&mut self, key: u32) {
@@ -308,24 +355,8 @@ impl Session {
                     self.input = Some(Input::Advance);
                 }
                 Request::Sprite(sprite) => {
-                    let size = if sprite.multiline_text.is_some()
-                        || rnscripter::TextImageSpec::is_tagged(&sprite.image)
-                    {
-                        self.assets
-                            .image(ImageSource::Text(&sprite))
-                            .map(|texture| [texture.extent.width, texture.extent.height])
-                    } else {
-                        let image = ImageSpec::parse(&sprite.image, ImageTransparency::KeyTopLeft)?;
-                        self.assets
-                            .image(ImageSource::Raster(image))
-                            .map(|texture| {
-                                [
-                                    texture.extent.width / u32::from(image.cells),
-                                    texture.extent.height,
-                                ]
-                            })
-                    };
-                    self.input = Some(Input::SpriteSize(size.unwrap_or_default()));
+                    let dimensions = self.sprite_size(&sprite).unwrap_or_default();
+                    self.input = Some(Input::SpriteSize(dimensions));
                 }
                 Request::Input(input) => self.input = Some(input),
                 Request::SlotExists(slot) => {
@@ -438,4 +469,10 @@ enum Request {
     SlotCaption(usize),
     SaveSlot { slot: usize, write: bool },
     ReadCsv(String),
+}
+
+fn contains([left, top]: [i32; 2], [width, height]: [u32; 2], x: i32, y: i32) -> bool {
+    let x = i64::from(x) - i64::from(left);
+    let y = i64::from(y) - i64::from(top);
+    (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y)
 }
