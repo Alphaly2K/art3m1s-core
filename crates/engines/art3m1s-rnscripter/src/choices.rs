@@ -140,7 +140,7 @@ impl<A: FrameAssets> Projection<'_, A> {
         areas
     }
 
-    fn caption(
+    pub(super) fn caption(
         &mut self,
         label: &str,
         window: &TextWindow,
@@ -184,7 +184,7 @@ impl<A: FrameAssets> Projection<'_, A> {
     }
 }
 
-fn caption_window(origin: [i32; 2], font_size: [i32; 2]) -> TextWindow {
+pub(super) fn caption_window(origin: [i32; 2], font_size: [i32; 2]) -> TextWindow {
     TextWindow {
         origin,
         grid: [1; 2],
@@ -200,9 +200,9 @@ fn caption_window(origin: [i32; 2], font_size: [i32; 2]) -> TextWindow {
 }
 
 #[derive(Default)]
-struct Caption {
+pub(super) struct Caption {
     bounds: Option<Bounds>,
-    draw: Vec<DrawCommand>,
+    pub(super) draw: Vec<DrawCommand>,
 }
 
 impl Caption {

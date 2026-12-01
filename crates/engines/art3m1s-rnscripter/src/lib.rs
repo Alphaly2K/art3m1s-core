@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 mod choices;
+mod menu;
 
 pub use choices::{ChoiceArea, InteractiveFrame};
+pub use menu::{MenuRow, project_menu_frame};
 
 use std::collections::HashSet;
 
@@ -60,6 +62,20 @@ pub fn project_interactive_frame<'a>(
     options: &[String],
     focused: Option<usize>,
 ) -> Result<InteractiveFrame<'a>, String> {
+    let (scope, choice_areas) = project_scene(scene, extent, assets, options, focused)?;
+    Ok(InteractiveFrame {
+        frame: scope.frame,
+        choice_areas,
+    })
+}
+
+fn project_scene<'a, A: FrameAssets>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a A,
+    options: &[String],
+    focused: Option<usize>,
+) -> Result<(Projection<'a, A>, Vec<ChoiceArea>), String> {
     let mut scope = Projection {
         assets,
         frame: SceneFrame {
@@ -127,10 +143,7 @@ pub fn project_interactive_frame<'a>(
     if let (Some(path), Some(button)) = (&scene.button_atlas, scene.selected_button) {
         scope.button(path, button)?;
     }
-    Ok(InteractiveFrame {
-        frame: scope.frame,
-        choice_areas,
-    })
+    Ok((scope, choice_areas))
 }
 
 struct Projection<'a, A> {

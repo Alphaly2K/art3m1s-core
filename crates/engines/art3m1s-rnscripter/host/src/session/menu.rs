@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use art3m1s_rnscripter::MenuRow;
+use rnscripter::host_menu::{MenuAction, MenuConfirmation, MenuModal};
+use rnscripter::{AudioEvent, Input, MenuSound, SystemRequest};
+
+use super::{Session, Wait};
+
+impl Session {
+    pub(super) fn menu_rows<'m>(&self, menu: &'m MenuModal) -> Vec<MenuRow<'m>> {
+        menu.labels()
+            .iter()
+            .enumerate()
+            .map(|(index, text)| MenuRow {
+                text,
+                enabled: menu
+                    .action(index)
+                    .is_some_and(|action| self.menu_action_enabled(action)),
+            })
+            .collect()
+    }
+
+    fn show_menu(&mut self, menu: MenuModal) {
+        self.menu = Some(menu);
+        self.choices.clear();
+        self.cancel_pointer_buttons();
+        self.dirty = true;
+    }
+
+    fn dismiss_menu(&mut self) {
+        self.menu = None;
+        self.choices.clear();
+        self.cancel_pointer_buttons();
+        self.dirty = true;
+    }
+
+    fn return_from_menu(&mut self) {
+        self.dismiss_menu();
+        if self.wait == Wait::System {
+            self.input = Some(Input::Advance);
+        }
+    }
+
+    pub(super) fn open_system_menu(&mut self) {
+        let menu = MenuModal::system(
+            self.vm.right_menu().unwrap_or_default(),
+            self.vm.saving_allowed() && self.saves.is_some(),
+        );
+        self.vm.set_auto_mode(false, self.now);
+        self.show_menu(menu);
+        self.play_menu_sound(MenuSound::Open);
+    }
+
+    fn show_slots(&mut self, saving: bool, page: usize) {
+        let menu = MenuModal::slots(saving, self.vm.save_menu(), page, |slot| {
+            self.saves
+                .as_ref()
+                .is_some_and(|saves| saves.has_slot(slot))
+        });
+        self.show_menu(menu);
+    }
+
+    pub(super) fn handle_menu_request(&mut self, request: SystemRequest) -> bool {
+        match request {
+            SystemRequest::Save if self.saves.is_none() || !self.vm.saving_allowed() => {}
+            SystemRequest::Load if self.saves.is_none() => {}
+            SystemRequest::Save | SystemRequest::Load => {
+                self.show_slots(request == SystemRequest::Save, 0);
+            }
+            SystemRequest::Menu => self.open_system_menu(),
+            SystemRequest::Reset => self.show_menu(MenuModal::confirm(MenuConfirmation::Reset)),
+            SystemRequest::End => self.show_menu(MenuModal::confirm(MenuConfirmation::Quit)),
+            SystemRequest::AutoMode => self.vm.set_auto_mode(true, self.now),
+            SystemRequest::Skip | SystemRequest::Lookback | SystemRequest::WindowErase => {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn select_menu_row(&mut self, index: usize) {
+        if self.menu.as_mut().is_some_and(|menu| menu.select(index)) {
+            self.dirty = true;
+            self.play_menu_sound(MenuSound::Hover);
+        }
+    }
+
+    pub(super) fn move_menu_selection(&mut self, backwards: bool) {
+        if self
+            .menu
+            .as_mut()
+            .is_some_and(|menu| menu.move_selection(backwards))
+        {
+            self.dirty = true;
+            self.play_menu_sound(MenuSound::Hover);
+        }
+    }
+
+    pub(super) fn menu_key(&mut self, key: u32) {
+        match key {
+            38 | 40 => self.move_menu_selection(key == 38),
+            13 | 32 => {
+                if let Some(menu) = &self.menu {
+                    self.activate_menu_row(menu.selected());
+                }
+            }
+            27 => self.activate_menu_back(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn activate_menu_row(&mut self, index: usize) {
+        if let Some(action) = self.menu.as_ref().and_then(|menu| menu.action(index)) {
+            self.activate_menu_action(action);
+        }
+    }
+
+    pub(super) fn activate_menu_back(&mut self) {
+        self.activate_menu_action(MenuAction::Back);
+    }
+
+    fn menu_action_enabled(&self, action: MenuAction) -> bool {
+        match action {
+            MenuAction::EmptySlot
+            | MenuAction::System(
+                SystemRequest::Skip | SystemRequest::Lookback | SystemRequest::WindowErase,
+            ) => false,
+            MenuAction::System(SystemRequest::Load) => self.saves.is_some(),
+            _ => true,
+        }
+    }
+
+    fn activate_menu_action(&mut self, action: MenuAction) {
+        if !self.menu_action_enabled(action) {
+            self.play_menu_sound(MenuSound::Unavailable);
+            return;
+        }
+        if let Some(cue) = self.menu.as_ref().map(|menu| menu.activation_sound(action)) {
+            self.play_menu_sound(cue);
+        }
+        match action {
+            MenuAction::System(request) => {
+                self.dismiss_menu();
+                self.handle_menu_request(request);
+                if self.menu.is_none() && self.wait == Wait::System {
+                    self.input = Some(Input::Advance);
+                }
+            }
+            MenuAction::SlotPage { saving, page } => self.show_slots(saving, page),
+            MenuAction::Confirm(action) => self.show_menu(MenuModal::confirm(action)),
+            MenuAction::Back => self.return_from_menu(),
+            MenuAction::Confirmed(action) => match action {
+                MenuConfirmation::Save(slot) => match self.write_slot(slot) {
+                    Ok(()) => self.return_from_menu(),
+                    Err(error) => crate::report_error(&error),
+                },
+                MenuConfirmation::Load(slot) => match self.load_slot(slot) {
+                    Ok(()) => self.resume_after_menu_restore(),
+                    Err(error) => crate::report_error(&error.to_string()),
+                },
+                MenuConfirmation::Reset => match self.vm.reset_game() {
+                    Ok(()) => self.resume_after_menu_restore(),
+                    Err(error) => crate::report_error(&error.to_string()),
+                },
+                MenuConfirmation::Quit => {
+                    self.dismiss_menu();
+                    self.wait = Wait::End;
+                }
+            },
+            MenuAction::EmptySlot => {}
+        }
+    }
+
+    fn resume_after_menu_restore(&mut self) {
+        self.dismiss_menu();
+        self.wait = Wait::Budget;
+        self.focused = None;
+        self.input = None;
+    }
+
+    fn play_menu_sound(&mut self, cue: MenuSound) {
+        if let Some(path) = self.vm.menu_sound(cue)
+            && let Err(error) = self.audio.handle(
+                AudioEvent::InterfaceSound { path: path.into() },
+                &self.assets,
+            )
+        {
+            crate::report_error(&error);
+        }
+    }
+}

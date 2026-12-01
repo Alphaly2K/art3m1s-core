@@ -8,17 +8,22 @@ use std::sync::{Arc, Mutex};
 use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::FrameTextures;
 use art3m1s_render::{Extent2D, FrameTarget, GpuBackend};
-use art3m1s_rnscripter::{ChoiceArea, FrameAssets, ImageSource, project_interactive_frame};
+use art3m1s_rnscripter::{
+    ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame,
+};
 use rnscripter::{
     Background, ImageSpec, ImageTransparency, Input, Program, Scene, ScriptEncoding, ScriptFormat,
     SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
 use rnscripter::host_io::{Saves, local_time};
+use rnscripter::host_menu::MenuModal;
 
 use crate::assets::Assets;
 use crate::audio::Playback;
 use crate::translation::Translation;
+
+mod menu;
 
 const MAX_REQUESTS_PER_TICK: usize = 32;
 const INSTRUCTION_BUDGET: usize = 2048;
@@ -50,6 +55,7 @@ pub(crate) struct Session {
     last_key: Option<u32>,
     pointer: Option<[i32; 2]>,
     release_pending: [bool; 2],
+    menu: Option<MenuModal>,
     wait: Wait,
     focused: Option<usize>,
     choices: Vec<ChoiceArea>,
@@ -98,6 +104,7 @@ impl Session {
             last_key: None,
             pointer: None,
             release_pending: [false; 2],
+            menu: None,
             wait: Wait::Budget,
             focused: None,
             choices: Vec::new(),
@@ -148,25 +155,29 @@ impl Session {
 
     pub fn tick(&mut self, delta_ms: u32) -> Result<i32, String> {
         self.started = true;
-        self.now = self.now.saturating_add(u64::from(delta_ms));
-        let has_input = self.input.is_some();
-        let wait = self.run()?;
-        self.last_key = None;
-        if wait != self.wait {
-            let preserve_focus = !has_input
-                && matches!((&self.wait, &wait),
-                (Wait::Choice(old), Wait::Choice(next)) if old.len() == next.len());
-            if !preserve_focus {
-                self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
+        if self.menu.is_none() && self.wait != Wait::End {
+            self.now = self.now.saturating_add(u64::from(delta_ms));
+            let has_input = self.input.is_some();
+            let wait = self.run()?;
+            self.last_key = None;
+            if wait != self.wait {
+                let preserve_focus = !has_input
+                    && matches!((&self.wait, &wait),
+                    (Wait::Choice(old), Wait::Choice(next)) if old.len() == next.len());
+                if !preserve_focus {
+                    self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
+                }
+                self.wait = wait;
+                self.dirty = true;
             }
-            self.wait = wait;
-            self.dirty = true;
         }
         if self.wait == Wait::End {
             self.flush()?;
             return Ok(2);
         }
-        self.update_button_hover();
+        if self.menu.is_none() {
+            self.update_button_hover();
+        }
         let scene = self.vm.scene();
         if !self.dirty && self.rendered.as_ref() == Some(scene) {
             return Ok(0);
@@ -176,13 +187,19 @@ impl Session {
             _ => &[],
         };
         let display = self.with_default_text_window(scene);
-        let projection = project_interactive_frame(
-            display.as_ref().unwrap_or(scene),
-            self.extent,
-            &self.assets,
-            options,
-            self.focused,
-        )?;
+        let display = display.as_ref().unwrap_or(scene);
+        let projection = if let Some(menu) = &self.menu {
+            project_menu_frame(
+                display,
+                self.extent,
+                &self.assets,
+                menu.title().unwrap_or_default(),
+                &self.menu_rows(menu),
+                Some(menu.selected()),
+            )?
+        } else {
+            project_interactive_frame(display, self.extent, &self.assets, options, self.focused)?
+        };
         self.gpu.begin_access();
         let result = self
             .textures
@@ -207,6 +224,12 @@ impl Session {
 
     pub fn move_pointer(&mut self, x: i32, y: i32) {
         if self.pointer == Some([x, y]) {
+            return;
+        }
+        if self.menu.is_some() {
+            if let Some(Input::Choose(index)) = self.choice_at(x, y) {
+                self.select_menu_row(index);
+            }
             return;
         }
         self.set_pointer_position(x, y);
@@ -242,6 +265,16 @@ impl Session {
             2 => 1,
             _ => return,
         };
+        if self.menu.is_some() {
+            if pressed {
+                if button == 1 {
+                    self.click(x, y);
+                } else {
+                    self.secondary_click();
+                }
+            }
+            return;
+        }
         self.set_pointer_position(x, y);
         let on_press = self.wait != Wait::Button || self.vm.button_activates_on_press();
         if pressed {
@@ -260,6 +293,12 @@ impl Session {
     }
 
     pub fn click(&mut self, x: i32, y: i32) {
+        if self.menu.is_some() {
+            if let Some(Input::Choose(index)) = self.choice_at(x, y) {
+                self.activate_menu_row(index);
+            }
+            return;
+        }
         self.set_pointer_position(x, y);
         let input = match self.wait {
             Wait::Choice(_) => self.choice_at(x, y),
@@ -273,10 +312,17 @@ impl Session {
     }
 
     fn secondary_click(&mut self) {
-        if self.wait == Wait::Button {
+        if self.menu.is_some() {
+            self.activate_menu_back();
+        } else if self.wait == Wait::Button {
             self.input.get_or_insert(Input::Button(-1));
         } else if self.vm.waiting_for_right_click() {
             self.input.get_or_insert(Input::RightClick);
+        } else if matches!(self.wait, Wait::Advance | Wait::Choice(_))
+            && self.input.is_none()
+            && self.vm.right_menu().is_some()
+        {
+            self.open_system_menu();
         }
     }
 
@@ -349,6 +395,10 @@ impl Session {
     }
 
     pub fn key(&mut self, key: u32) {
+        if self.menu.is_some() {
+            self.menu_key(key);
+            return;
+        }
         self.last_key = Some(key);
         match (&self.wait, key) {
             (Wait::Choice(labels), 38 | 40) if !labels.is_empty() => {
@@ -361,7 +411,7 @@ impl Session {
                 self.dirty = true;
             }
             (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
-            (Wait::Advance | Wait::Button, 27) => self.secondary_click(),
+            (Wait::Advance | Wait::Choice(_) | Wait::Button, 27) => self.secondary_click(),
             (Wait::Advance | Wait::System | Wait::Timer, 13 | 32) => {
                 self.input = Some(Input::Advance)
             }
@@ -370,7 +420,9 @@ impl Session {
     }
 
     pub fn wheel(&mut self, up: bool) {
-        if self.wait == Wait::Button {
+        if self.menu.is_some() {
+            self.move_menu_selection(up);
+        } else if self.wait == Wait::Button {
             self.input.get_or_insert(Input::Wheel { up });
         }
     }
@@ -420,7 +472,8 @@ impl Session {
                 Yield::Choice(labels) => Request::Wait(Wait::Choice(labels.to_vec())),
                 Yield::Timer { .. } => Request::Wait(Wait::Timer),
                 Yield::End | Yield::System(SystemRequest::End) => Request::Wait(Wait::End),
-                Yield::Message { .. } | Yield::System(_) => Request::Wait(Wait::System),
+                Yield::System(request) => Request::System(request),
+                Yield::Message { .. } => Request::Wait(Wait::System),
                 Yield::FileExists(path) => Request::File(path.to_owned(), false),
                 Yield::ImageAccess(path) => Request::File(path.to_owned(), true),
                 Yield::CheckKey(name) => Request::Keys(name.to_ascii_lowercase()),
@@ -448,6 +501,16 @@ impl Session {
             }
             match request {
                 Request::Wait(wait) => return Ok(wait),
+                Request::System(request) => {
+                    if self.handle_menu_request(request) {
+                        if self.menu.is_some() {
+                            return Ok(Wait::System);
+                        }
+                        self.input = Some(Input::Advance);
+                    } else {
+                        return Ok(Wait::System);
+                    }
+                }
                 Request::File(path, image) => {
                     let exists = self.assets.read(&path).is_ok_and(|bytes| !bytes.is_empty());
                     self.input = Some(if image {
@@ -508,43 +571,40 @@ impl Session {
 
     fn handle_slot(&mut self, slot: usize, write: bool) -> Result<(), String> {
         if write {
-            let saves = self
-                .saves
-                .as_ref()
-                .ok_or("set a save directory before writing a slot")?;
-            let data = self
-                .vm
-                .save_game_at(self.now)
-                .map_err(|error| error.to_string())?;
-            saves
-                .write_slot(slot, &data)
-                .map_err(|error| error.to_string())?;
+            self.write_slot(slot)?;
             self.input = Some(Input::Advance);
-            self.flush()?;
-        } else {
-            let Some(saves) = &self.saves else {
-                self.input = Some(Input::Advance);
-                return Ok(());
-            };
-            match saves.load_slot(slot) {
-                Ok(data) => match self.vm.load_game_at(&data, self.now) {
-                    Ok(()) => {
-                        self.dirty = true;
-                        self.choices.clear();
-                    }
-                    Err(error) => {
-                        crate::report_error(&error.to_string());
-                        self.input = Some(Input::Advance);
-                    }
-                },
-                Err(error) => {
-                    if error.kind() != io::ErrorKind::NotFound {
-                        crate::report_error(&error.to_string());
-                    }
-                    self.input = Some(Input::Advance);
-                }
+        } else if let Err(error) = self.load_slot(slot) {
+            if error.kind() != io::ErrorKind::NotFound {
+                crate::report_error(&error.to_string());
             }
+            self.input = Some(Input::Advance);
         }
+        Ok(())
+    }
+
+    fn write_slot(&mut self, slot: usize) -> Result<(), String> {
+        let saves = self
+            .saves
+            .as_ref()
+            .ok_or("set a save directory before writing a slot")?;
+        let data = self
+            .vm
+            .save_game_at(self.now)
+            .map_err(|error| error.to_string())?;
+        saves
+            .write_slot(slot, &data)
+            .map_err(|error| error.to_string())?;
+        self.flush()
+    }
+
+    fn load_slot(&mut self, slot: usize) -> io::Result<()> {
+        let saves = self.saves.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let data = saves.load_slot(slot)?;
+        self.vm
+            .load_game_at(&data, self.now)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        self.dirty = true;
+        self.choices.clear();
         Ok(())
     }
 
@@ -576,6 +636,7 @@ impl Session {
 
 enum Request {
     Wait(Wait),
+    System(SystemRequest),
     File(String, bool),
     Keys(String),
     Pointer([i32; 2]),
