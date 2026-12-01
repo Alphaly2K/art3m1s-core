@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use art3m1s_render::backend::metal::MetalBackend;
-use art3m1s_render::host::FrameTextures;
+use art3m1s_render::host::{FramePixels, FrameTexture, FrameTextures};
 use art3m1s_render::{Extent2D, FrameTarget, GpuBackend, NativeSurface, NativeSurfaceKind};
 use art3m1s_rnscripter::{
     ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame_with_body,
@@ -62,6 +62,7 @@ pub(crate) struct Session {
     key_release_pending: HashSet<u32>,
     pointer: Option<[i32; 2]>,
     hovered_atlas: Option<Button>,
+    transparent_hit: Option<([i32; 2], Option<ButtonHit>)>,
     release_pending: [bool; 3],
     menu: Option<MenuModal>,
     dialogue_hidden: bool,
@@ -117,6 +118,7 @@ impl Session {
             key_release_pending: HashSet::new(),
             pointer: None,
             hovered_atlas: None,
+            transparent_hit: None,
             release_pending: [false; 3],
             menu: None,
             dialogue_hidden: false,
@@ -186,6 +188,7 @@ impl Session {
                 }
                 self.cancel_pointer_buttons();
                 self.key_release_pending.clear();
+                self.transparent_hit = None;
                 self.wait = wait;
                 self.dirty = true;
             }
@@ -328,7 +331,11 @@ impl Session {
     }
 
     fn set_pointer_position(&mut self, x: i32, y: i32) {
-        self.pointer = Some([x, y]);
+        let position = Some([x, y]);
+        if self.pointer != position {
+            self.transparent_hit = None;
+        }
+        self.pointer = position;
         self.vm.set_pointer_position([x, y]);
     }
 
@@ -473,15 +480,32 @@ impl Session {
             .map(|area| area.input)
     }
 
-    fn button_at(&self, x: i32, y: i32) -> Option<i32> {
+    fn button_at(&mut self, x: i32, y: i32) -> Option<i32> {
         self.hit_button(x, y).map(ButtonHit::id)
     }
 
-    fn hit_button(&self, x: i32, y: i32) -> Option<ButtonHit> {
+    fn hit_button(&mut self, x: i32, y: i32) -> Option<ButtonHit> {
+        if !self.vm.scene().transparent_button_hits {
+            return self.probe_button(x, y, false);
+        }
+        if let Some((position, hit)) = self.transparent_hit
+            && position == [x, y]
+        {
+            return hit;
+        }
+        let hit = self.probe_button(x, y, true);
+        // Changing the hover cell can change its alpha under a stationary pointer.
+        self.transparent_hit = Some(([x, y], hit));
+        hit
+    }
+
+    fn probe_button(&self, x: i32, y: i32, transparent: bool) -> Option<ButtonHit> {
         if let Some(Input::Button(id)) = self.choice_at(x, y) {
             return Some(ButtonHit::Control(id));
         }
         let scene = self.vm.scene();
+        let mut best = None;
+        let mut best_alpha = 0;
         for button in &scene.sprite_buttons {
             let Some(sprite) = scene.sprites.get(&button.sprite_slot) else {
                 continue;
@@ -489,15 +513,30 @@ impl Session {
             if !sprite.visible || scene.sprites_hidden {
                 continue;
             }
-            let Some([width, height]) = self.sprite_size(sprite) else {
+            let Some((texture, width, cells)) = self.sprite_sheet(sprite) else {
                 continue;
             };
-            let [left, top] = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
-            if contains([left, top], [width, height], x, y) {
-                return Some(ButtonHit::Control(button.id));
+            let origin = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
+            let size = [width, texture.extent.height];
+            if !contains(origin, size, x, y) {
+                continue;
+            }
+            let hit = ButtonHit::Control(button.id);
+            if !transparent {
+                return Some(hit);
+            }
+            if contains([sprite.x, sprite.y], size, x, y) {
+                let cell = u32::from(sprite.cell).min(cells - 1);
+                let sample_x = i64::from(cell * width) + i64::from(x) - i64::from(sprite.x);
+                let sample_y = i64::from(y) - i64::from(sprite.y);
+                let alpha = pixel_alpha(&texture, sample_x, sample_y);
+                if alpha > best_alpha {
+                    best_alpha = alpha;
+                    best = Some(hit);
+                }
             }
         }
-        if scene.text_buttons_enabled() {
+        if best.is_none() && scene.text_buttons_enabled() {
             let axis = scene.text_direction.inline_axis();
             let hit = scene.position_dialogue(|glyph| {
                 if let Some(link) = glyph.link {
@@ -513,15 +552,37 @@ impl Session {
                 return Some(ButtonHit::Control(id));
             }
         }
-        scene
-            .buttons
-            .iter()
-            .find(|button| button.contains(x, y))
-            .copied()
-            .map(ButtonHit::Atlas)
+        let matching_atlas_buttons = scene.buttons.iter().filter(|button| button.contains(x, y));
+        if !transparent {
+            return matching_atlas_buttons.copied().next().map(ButtonHit::Atlas);
+        }
+        if let Some(texture) = scene
+            .button_atlas
+            .as_deref()
+            .and_then(|path| ImageSpec::parse(path, ImageTransparency::KeyTopLeft).ok())
+            .and_then(|spec| self.assets.image(ImageSource::Raster(spec)))
+        {
+            for button in matching_atlas_buttons {
+                let sample_x =
+                    i64::from(button.source[0]) + i64::from(x) - i64::from(button.rect[0]);
+                let sample_y =
+                    i64::from(button.source[1]) + i64::from(y) - i64::from(button.rect[1]);
+                let alpha = pixel_alpha(&texture, sample_x, sample_y);
+                if alpha > best_alpha {
+                    best_alpha = alpha;
+                    best = Some(ButtonHit::Atlas(*button));
+                }
+            }
+        }
+        best
     }
 
     fn sprite_size(&self, sprite: &rnscripter::Sprite) -> Option<[u32; 2]> {
+        let (texture, width, _) = self.sprite_sheet(sprite)?;
+        Some([width, texture.extent.height])
+    }
+
+    fn sprite_sheet(&self, sprite: &rnscripter::Sprite) -> Option<(FrameTexture<'_>, u32, u32)> {
         let (source, cells) = if let Some(style) = &sprite.multiline_text {
             (ImageSource::Text(sprite), style.colors.len() as u32)
         } else if rnscripter::TextImageSpec::is_tagged(&sprite.image) {
@@ -532,10 +593,8 @@ impl Session {
             (ImageSource::Raster(spec), u32::from(spec.cells))
         };
         let texture = self.assets.image(source)?;
-        Some([
-            texture.extent.width.checked_div(cells)?,
-            texture.extent.height,
-        ])
+        let width = texture.extent.width.checked_div(cells)?;
+        Some((texture, width, cells))
     }
 
     pub fn key_event(&mut self, key: u32, pressed: bool) {
@@ -577,7 +636,7 @@ impl Session {
         }
     }
 
-    fn button_key_input(&self, key: u32) -> Option<Input> {
+    fn button_key_input(&mut self, key: u32) -> Option<Input> {
         let shortcut = match key {
             9 => Some(ButtonKey::Tab),
             13 => Some(ButtonKey::Enter),
@@ -740,6 +799,7 @@ impl Session {
             {
                 self.release_pending = [false; 3];
                 self.key_release_pending.clear();
+                self.transparent_hit = None;
             }
             let wait = self
                 .vm
@@ -982,6 +1042,20 @@ fn key_code(name: &str) -> Option<u32> {
             }
         },
     })
+}
+
+fn pixel_alpha(texture: &FrameTexture<'_>, x: i64, y: i64) -> u8 {
+    let (width, height) = (
+        i64::from(texture.extent.width),
+        i64::from(texture.extent.height),
+    );
+    let FramePixels::SharedRgba8(pixels) = &texture.pixels else {
+        return 0;
+    };
+    if !(0..width).contains(&x) || !(0..height).contains(&y) {
+        return 0;
+    }
+    pixels[((y as usize * width as usize + x as usize) * 4) + 3]
 }
 
 fn contains([left, top]: [i32; 2], [width, height]: [u32; 2], x: i32, y: i32) -> bool {
