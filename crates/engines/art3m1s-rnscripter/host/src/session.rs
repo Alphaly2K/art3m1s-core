@@ -325,6 +325,10 @@ impl Session {
     }
 
     pub fn move_pointer(&mut self, x: i32, y: i32) {
+        if !self.pointer_in_stage(x, y) {
+            self.set_host_pointer_position(x, y);
+            return;
+        }
         if self.pointer == Some([x, y]) {
             return;
         }
@@ -353,6 +357,20 @@ impl Session {
                 self.selected_choice = choice;
             }
             self.dirty |= self.vm.set_choice_hover(choice);
+        }
+    }
+
+    fn pointer_in_stage(&self, x: i32, y: i32) -> bool {
+        contains([0, 0], [self.extent.width, self.extent.height], x, y)
+    }
+
+    fn set_host_pointer_position(&mut self, x: i32, y: i32) {
+        if self.pointer_in_stage(x, y) {
+            self.set_pointer_position(x, y);
+        } else if self.pointer.take().is_some() {
+            self.transparent_hit = None;
+            self.dirty |= self.vm.set_choice_hover(None);
+            self.dirty |= self.vm.set_button_pressed(None);
         }
     }
 
@@ -403,7 +421,7 @@ impl Session {
             }
             return;
         }
-        self.set_pointer_position(x, y);
+        self.set_host_pointer_position(x, y);
         let on_press = self.wait != Wait::Button || self.vm.button_activates_on_press();
         if pressed {
             self.release_pending[index] = !on_press;
@@ -437,7 +455,7 @@ impl Session {
             }
             return;
         }
-        self.set_pointer_position(x, y);
+        self.set_host_pointer_position(x, y);
         self.set_skipping(false);
         if self.handle_click_before_wait(false) {
             return;
@@ -511,6 +529,9 @@ impl Session {
     }
 
     fn hit_button(&mut self, x: i32, y: i32) -> Option<ButtonHit> {
+        if !self.pointer_in_stage(x, y) {
+            return None;
+        }
         if !self.vm.scene().transparent_button_hits {
             return self.probe_button(x, y, false);
         }

@@ -175,6 +175,7 @@ pub extern "C" fn arns_click(handle: *mut c_void, x: i32, y: i32) {
 }
 
 /// Supply a pointer position in the session's stage coordinates.
+/// An out-of-stage position clears hover and keeps the last script position.
 #[unsafe(no_mangle)]
 pub extern "C" fn arns_pointer_move(handle: *mut c_void, x: i32, y: i32) {
     ffi((), || {

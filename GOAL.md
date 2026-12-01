@@ -22,6 +22,7 @@
 - RNScripter 的 `selectcolor` 已接入标准选项和 `cselbtn`，`selectvoice` 通过 Host 混合选项音效。Metal 读回验证了初始高亮、移出选项、鼠标和键盘切换、同名后续选项重置，以及自定义按钮的颜色和脚本跳转。VM 测试验证了读档不重播展开音。签名 macOS 调试包已更新，包内含 RNScripter 播放组件和许可证。
 - RNScripter 的 `mesbox`、`yesnobox` 和 `okcancelbox` 标题及正文共用每游戏翻译。macOS 原生验证了运行中启用在线翻译、界面等待时更新译文、空译文时显示原文以及确认框默认拒绝。
 - RNScripter 支持 `puttext` 在条件分支中显示字符串变量。原生 Metal 验证覆盖同一字符串内的点击与翻页等待，以及每段对话接收在线译文。VM 存档测试覆盖在两个等待点恢复后继续显示已经求值的字符串。
+- RNScripter 在画面留白和窗口外清除鼠标高亮。Flutter 与 macOS Host 的原生回归测试核对了边缘按钮的颜色变化、留白点击返回空白命中及脚本读取上一个有效鼠标坐标。
 
 ## 待办
 
