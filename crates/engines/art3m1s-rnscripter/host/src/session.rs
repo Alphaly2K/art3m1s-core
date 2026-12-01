@@ -1080,6 +1080,7 @@ fn key_code(name: &str) -> Option<u32> {
         "up" => 38,
         "right" => 39,
         "down" => 40,
+        "insert" => 45,
         name => match name.as_bytes() {
             [key] if key.is_ascii_alphanumeric() => u32::from(key.to_ascii_uppercase()),
             _ => {
