@@ -103,6 +103,7 @@ fn translated_standard_choice_uses_the_rendered_label_width_and_original_index()
 
     let program = Program::parse(
         r#"*start
+selectcolor #ff0000,#00ff00
 select "A",*first,"B",*second
 *first
 mov %1,1
@@ -134,16 +135,18 @@ end
     assert_eq!(original.choice_at(check[0], check[1]), None);
     let input = localized.choice_at(check[0], check[1]);
     assert_eq!(input, Some(Input::Choose(0)));
-    assert_eq!(
-        localized
+    let glyph_colors = |frame: &art3m1s_rnscripter::InteractiveFrame<'_>| {
+        frame
             .frame
             .draw
             .commands
             .iter()
             .filter(|draw| draw.texture == TextureId(6))
-            .count(),
-        4
-    );
+            .map(|draw| draw.color.multiply)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(glyph_colors(&original), [[0., 1., 0.]]);
+    assert_eq!(glyph_colors(&localized), [[1., 0., 0.]; 4]);
     assert_eq!(vm.run(0, input, 100).unwrap(), Yield::End);
     assert_eq!(vm.number(1), 1);
 }
@@ -158,6 +161,7 @@ fn translated_custom_choice_uses_its_script_position_and_button_id() {
 setwindow 10,20,16,5,16,18,0,2,0,0,0,#ffffff,0,0,319,239
 csel "A",*first
 *customsel
+selectcolor #ff0000,#00ff00
 cselbtn 0,33,120,17
 selectbtnwait %1
 if %1=33 cselgoto 0
@@ -174,6 +178,7 @@ end
     let original =
         project_interactive_frame(vm.scene(), size, &SyntheticAssets, &[], None).unwrap();
     vm.set_text_translator(|text| (text == "A").then(|| "AAAA".to_owned()));
+    assert!(vm.set_button_hover(Some(33)));
     let localized =
         project_interactive_frame(vm.scene(), size, &SyntheticAssets, &[], None).unwrap();
     let [x, y, width, _] = original.choice_areas[0].rect;
@@ -191,6 +196,7 @@ end
         .collect();
     assert_eq!(glyphs.len(), 4);
     assert_eq!(glyphs[0].transform.translation.to_array(), [122., 20.]);
+    assert!(glyphs.iter().all(|draw| draw.color.multiply == [1., 0., 0.]));
     assert_eq!(vm.run(0, input, 100).unwrap(), Yield::End);
     assert_eq!(vm.number(2), 1);
 }
