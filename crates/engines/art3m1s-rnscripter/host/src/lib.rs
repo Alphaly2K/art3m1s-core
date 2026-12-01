@@ -4,6 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod assets;
+mod audio;
 mod session;
 
 use std::collections::HashMap;
@@ -52,8 +53,11 @@ fn start(root: PathBuf) -> Result<usize, String> {
                         objc2::rc::autoreleasepool(|_| operation(&mut session));
                     }));
                     if result.is_err() {
-                        break;
+                        return;
                     }
+                }
+                if let Err(error) = session.flush() {
+                    report_error(&error);
                 }
             });
         })
@@ -100,14 +104,18 @@ fn ffi<R: Copy>(default: R, f: impl FnOnce() -> Result<R, String>) -> R {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
-            let _ = std::io::Write::write_fmt(
-                &mut io::stderr().lock(),
-                format_args!("RNScripter Host: {error}\n"),
-            );
+            report_error(&error);
             default
         }
         Err(_) => default,
     }
+}
+
+pub(crate) fn report_error(error: &str) {
+    let _ = std::io::Write::write_fmt(
+        &mut io::stderr().lock(),
+        format_args!("RNScripter Host: {error}\n"),
+    );
 }
 
 /// Open a game folder. The path must point to a NUL-terminated UTF-8 string.
@@ -211,4 +219,38 @@ pub unsafe extern "C" fn arns_set_translation(handle: *mut c_void, json: *const 
             Ok(0)
         })
     })
+}
+
+/// Configure this game's save folder before the first tick. The directory path
+/// must be a live NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arns_set_save_directory(
+    handle: *mut c_void,
+    directory: *const c_char,
+) -> i32 {
+    ffi(-1, || {
+        if directory.is_null() {
+            return Err("missing save directory".into());
+        }
+        // SAFETY: The caller supplies a live NUL-terminated path for this call.
+        let path = unsafe { CStr::from_ptr(directory) }
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let path = PathBuf::from(path);
+        call(handle, move |session| {
+            session.set_save_directory(&path)?;
+            Ok(0)
+        })
+    })
+}
+
+/// Pause or resume playback. The caller controls the clock passed to `arns_tick`.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_set_paused(handle: *mut c_void, paused: bool) {
+    ffi((), || {
+        call(handle, move |session| {
+            session.set_paused(paused);
+            Ok(())
+        })
+    });
 }

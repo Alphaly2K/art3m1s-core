@@ -7,7 +7,7 @@ From the Art3m1s Core repository root, point `RNSCRIPTER_SOURCE` to a Git reposi
 ```sh
 adapter=crates/engines/art3m1s-rnscripter
 git clone "$RNSCRIPTER_SOURCE" "$adapter/rnscripter"
-git -C "$adapter/rnscripter" checkout --detach 9f90abb3643e65f8e04499272ca295e80dec4391
+git -C "$adapter/rnscripter" checkout --detach d3c19a6a9b6b6f3ce245d44d27a612429fd215e2
 cargo test --locked --manifest-path "$adapter/Cargo.toml"
 ```
 
@@ -19,4 +19,4 @@ Build the macOS Host library with the same checkout.
 cargo build --locked --manifest-path "$adapter/host/Cargo.toml"
 ```
 
-The Host library provides the `arns_*` session API. Configure translations before the first tick. The tick result identifies a new frame (`1`) or end of play (`2`). Read a new frame into a buffer of `width × height × 4` bytes. Use `0` elapsed milliseconds for the first tick after a pause.
+The Host library provides the `arns_*` session API. Configure the save directory and translations before the first tick. The tick result identifies a new frame (`1`) or end of play (`2`). Read a new frame into a buffer of `width × height × 4` bytes. Use `0` elapsed milliseconds for the first tick after a pause.

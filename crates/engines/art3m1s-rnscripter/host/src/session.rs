@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
 
 use art3m1s_render::backend::metal::MetalBackend;
@@ -12,7 +13,10 @@ use rnscripter::{
     SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
+use rnscripter::host_io::{Saves, local_time};
+
 use crate::assets::Assets;
+use crate::audio::Playback;
 
 const MAX_REQUESTS_PER_TICK: usize = 32;
 const INSTRUCTION_BUDGET: usize = 2048;
@@ -34,6 +38,9 @@ pub(crate) struct Session {
     textures: FrameTextures,
     pub extent: Extent2D,
     assets: Assets,
+    audio: Playback,
+    saves: Option<Saves>,
+    started: bool,
     vm: Vm<'static>,
     now: u64,
     input: Option<Input>,
@@ -72,6 +79,9 @@ impl Session {
             textures: FrameTextures::default(),
             extent: Extent2D::new(width, height),
             assets,
+            audio: Playback::new(),
+            saves: None,
+            started: false,
             vm: Vm::from_owned(program),
             now: 0,
             input: None,
@@ -84,7 +94,48 @@ impl Session {
         })
     }
 
+    pub fn set_save_directory(&mut self, directory: &Path) -> Result<(), String> {
+        if self.started || self.saves.is_some() {
+            return Err("set the save directory once before the first tick".into());
+        }
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let directory = directory
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let mut saves = Saves::new(directory);
+        for result in [
+            saves.restore_globals(&mut self.vm),
+            saves.restore_label_log(&mut self.vm),
+            saves.restore_file_log(&mut self.vm),
+        ] {
+            if let Err(error) = result {
+                crate::report_error(&error.to_string());
+            }
+        }
+        self.saves = Some(saves);
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if !self.started {
+            return Ok(());
+        }
+        if let Some(saves) = &mut self.saves {
+            saves
+                .persist_globals(&self.vm)
+                .map_err(|error| error.to_string())?;
+            saves
+                .persist_label_log(&self.vm)
+                .map_err(|error| error.to_string())?;
+            saves
+                .persist_file_log(&self.vm)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn tick(&mut self, delta_ms: u32) -> Result<i32, String> {
+        self.started = true;
         self.now = self.now.saturating_add(u64::from(delta_ms));
         let wait = self.run()?;
         self.last_key = None;
@@ -94,6 +145,7 @@ impl Session {
             self.dirty = true;
         }
         if self.wait == Wait::End {
+            self.flush()?;
             return Ok(2);
         }
         let scene = self.vm.scene();
@@ -180,6 +232,10 @@ impl Session {
         }
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        self.audio.set_paused(paused);
+    }
+
     pub fn set_translation(&mut self, values: HashMap<String, String>) {
         self.vm
             .set_text_translator(move |text| values.get(text).cloned());
@@ -188,6 +244,7 @@ impl Session {
 
     fn run(&mut self) -> Result<Wait, String> {
         for _ in 0..MAX_REQUESTS_PER_TICK {
+            self.vm.set_voice_playing(self.audio.voice_playing());
             let wait = self
                 .vm
                 .run(self.now, self.input.take(), INSTRUCTION_BUDGET)
@@ -205,21 +262,26 @@ impl Session {
                 Yield::CheckKey(name) => Request::Keys(name.to_ascii_lowercase()),
                 Yield::MovePointer(position) => Request::Pointer(position),
                 Yield::SpriteSize(sprite) => Request::Sprite(Box::new(sprite.clone())),
-                Yield::SaveSlotExists(_) => Request::Input(Input::SaveSlotExists(false)),
-                Yield::SaveSlotTime(_) => Request::Input(Input::SaveSlotTime(None)),
-                Yield::SaveSlotCaption(_) => Request::EmptySaveCaption,
+                Yield::SaveSlotExists(slot) => Request::SlotExists(slot.into()),
+                Yield::SaveSlotTime(slot) => Request::SlotTime(slot.into()),
+                Yield::SaveSlotCaption(slot) => Request::SlotCaption(slot.into()),
+                Yield::SaveSlot { slot, write } => Request::SaveSlot {
+                    slot: slot.into(),
+                    write,
+                },
+                Yield::LocalClock => Request::Input(local_time()),
                 Yield::ReadCsv(path) => Request::ReadCsv(path.to_owned()),
-                Yield::SaveSlot { write: false, .. } => Request::Input(Input::Advance),
-                Yield::LocalClock => {
-                    return Err("local calendar clock is unavailable in this host".into());
-                }
-                Yield::SaveSlot { write: true, .. } | Yield::WriteCsv { .. } => {
-                    return Err("script storage is unavailable in this host".into());
+                Yield::WriteCsv { .. } => {
+                    return Err("writing CSV files is unavailable in this host".into());
                 }
             };
             self.assets
                 .set_archives(self.vm.archive_enabled(), self.vm.sar_paths())?;
-            self.vm.take_audio();
+            for event in self.vm.take_audio() {
+                if let Err(error) = self.audio.handle(event, &self.assets) {
+                    crate::report_error(&error);
+                }
+            }
             match request {
                 Request::Wait(wait) => return Ok(wait),
                 Request::File(path, image) => {
@@ -266,7 +328,27 @@ impl Session {
                     self.input = Some(Input::SpriteSize(size.unwrap_or_default()));
                 }
                 Request::Input(input) => self.input = Some(input),
-                Request::EmptySaveCaption => self.vm.provide_save_caption(None),
+                Request::SlotExists(slot) => {
+                    self.input = Some(Input::SaveSlotExists(
+                        self.saves
+                            .as_ref()
+                            .is_some_and(|saves| saves.has_slot(slot)),
+                    ));
+                }
+                Request::SlotTime(slot) => {
+                    self.input = Some(Input::SaveSlotTime(
+                        self.saves.as_ref().and_then(|saves| saves.slot_time(slot)),
+                    ));
+                }
+                Request::SlotCaption(slot) => {
+                    let caption = self
+                        .saves
+                        .as_ref()
+                        .and_then(|saves| saves.load_slot(slot).ok())
+                        .and_then(|data| self.vm.saved_caption(&data).ok().flatten());
+                    self.vm.provide_save_caption(caption);
+                }
+                Request::SaveSlot { slot, write } => self.handle_slot(slot, write)?,
                 Request::ReadCsv(path) => self
                     .vm
                     .provide_csv(&self.assets.read(&path)?)
@@ -274,6 +356,48 @@ impl Session {
             }
         }
         Ok(Wait::Budget)
+    }
+
+    fn handle_slot(&mut self, slot: usize, write: bool) -> Result<(), String> {
+        if write {
+            let saves = self
+                .saves
+                .as_ref()
+                .ok_or("set a save directory before writing a slot")?;
+            let data = self
+                .vm
+                .save_game_at(self.now)
+                .map_err(|error| error.to_string())?;
+            saves
+                .write_slot(slot, &data)
+                .map_err(|error| error.to_string())?;
+            self.input = Some(Input::Advance);
+            self.flush()?;
+        } else {
+            let Some(saves) = &self.saves else {
+                self.input = Some(Input::Advance);
+                return Ok(());
+            };
+            match saves.load_slot(slot) {
+                Ok(data) => match self.vm.load_game_at(&data, self.now) {
+                    Ok(()) => {
+                        self.dirty = true;
+                        self.choices.clear();
+                    }
+                    Err(error) => {
+                        crate::report_error(&error.to_string());
+                        self.input = Some(Input::Advance);
+                    }
+                },
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        crate::report_error(&error.to_string());
+                    }
+                    self.input = Some(Input::Advance);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn with_default_text_window(&self, scene: &Scene) -> Option<Scene> {
@@ -309,6 +433,9 @@ enum Request {
     Pointer([i32; 2]),
     Sprite(Box<rnscripter::Sprite>),
     Input(Input),
-    EmptySaveCaption,
+    SlotExists(usize),
+    SlotTime(usize),
+    SlotCaption(usize),
+    SaveSlot { slot: usize, write: bool },
     ReadCsv(String),
 }
