@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::FrameTextures;
-use art3m1s_render::{Extent2D, FrameTarget, GpuBackend};
+use art3m1s_render::{Extent2D, FrameTarget, GpuBackend, NativeSurface, NativeSurfaceKind};
 use art3m1s_rnscripter::{
     ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame_with_body,
 };
@@ -252,6 +252,43 @@ impl Session {
         self.rendered = Some(scene.clone());
         self.dirty = false;
         Ok(1)
+    }
+
+    pub unsafe fn attach_iosurface(
+        &mut self,
+        address: usize,
+        extent: Extent2D,
+    ) -> Result<(), String> {
+        if address == 0 || extent != self.extent {
+            return Err("shared surface must match the RNScripter stage".into());
+        }
+        self.gpu.begin_access();
+        let result = self.gpu.set_native_surface(NativeSurface {
+            kind: NativeSurfaceKind::AppleIoSurface,
+            handle: std::ptr::with_exposed_provenance_mut(address),
+            extent,
+        });
+        if result.is_err() {
+            self.gpu.clear_native_surface();
+        }
+        self.gpu.end_access();
+        result
+    }
+
+    pub fn detach_iosurface(&mut self) {
+        self.gpu.begin_access();
+        self.gpu.clear_native_surface();
+        self.gpu.end_access();
+    }
+
+    pub fn present(&mut self) -> Result<(), String> {
+        if self.rendered.is_none() {
+            return Err("no frame has been drawn".into());
+        }
+        self.gpu.begin_access();
+        let result = self.gpu.present(None);
+        self.gpu.end_access();
+        result
     }
 
     pub fn read_rgba(&mut self, capacity: usize) -> Result<Vec<u8>, String> {

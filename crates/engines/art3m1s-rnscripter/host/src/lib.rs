@@ -245,6 +245,51 @@ pub extern "C" fn arns_key_event(handle: *mut c_void, key: u32, pressed: bool) {
     });
 }
 
+/// Attach a BGRA IOSurface at the session's stage size. Returns zero on success.
+///
+/// # Safety
+/// `surface` must point to a live BGRA IOSurface with the advertised dimensions.
+/// The Host must detach it or close the session before releasing it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arns_attach_iosurface(
+    handle: *mut c_void,
+    surface: *mut c_void,
+    width: u32,
+    height: u32,
+) -> i32 {
+    ffi(-1, || {
+        let address = surface.expose_provenance();
+        call(handle, move |session| {
+            // SAFETY: The caller keeps the surface alive until detach or close.
+            unsafe {
+                session.attach_iosurface(address, art3m1s_render::Extent2D::new(width, height))
+            }?;
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_detach_iosurface(handle: *mut c_void) {
+    ffi((), || {
+        call(handle, |session| {
+            session.detach_iosurface();
+            Ok(())
+        })
+    });
+}
+
+/// Publish the latest rendered frame, waiting for the IOSurface to be ready.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_present(handle: *mut c_void) -> i32 {
+    ffi(-1, || {
+        call(handle, |session| {
+            session.present()?;
+            Ok(0)
+        })
+    })
+}
+
 /// Copy the latest frame. `output` must be writable for `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arns_read_rgba(

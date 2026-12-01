@@ -20,3 +20,5 @@ cargo build --locked --manifest-path "$adapter/host/Cargo.toml"
 ```
 
 The Host library provides the `arns_*` session API. Configure the save directory and translations before the first tick. The tick result identifies a new frame (`1`) or end of play (`2`). Read a new frame into a buffer of `width × height × 4` bytes. Use `0` elapsed milliseconds for the first tick after a pause.
+
+On macOS, the Host may attach a stage-sized BGRA IOSurface with `arns_attach_iosurface`. Call `arns_present` to publish the latest rendered frame, then notify the texture consumer after it returns zero. The Host can present the last frame after reattaching while paused. Detach with `arns_detach_iosurface` or close the session before releasing or reusing the surface. RGBA readback is available without an attached surface.
