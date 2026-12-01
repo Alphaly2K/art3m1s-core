@@ -23,7 +23,10 @@ use crate::assets::Assets;
 use crate::audio::Playback;
 use crate::translation::Translation;
 
+mod effects;
 mod menu;
+
+use effects::{TimedEffect, VisualEffects};
 
 const MAX_REQUESTS_PER_TICK: usize = 32;
 const INSTRUCTION_BUDGET: usize = 2048;
@@ -36,7 +39,7 @@ enum Wait {
     Advance,
     Button,
     Choice(Vec<String>),
-    Timer,
+    Timer(u64),
     System,
     End,
 }
@@ -44,6 +47,7 @@ enum Wait {
 pub(crate) struct Session {
     gpu: MetalBackend,
     textures: FrameTextures,
+    effects: VisualEffects,
     pub extent: Extent2D,
     assets: Assets,
     audio: Playback,
@@ -98,6 +102,7 @@ impl Session {
         Ok(Self {
             gpu: MetalBackend::new(width, height)?,
             textures: FrameTextures::default(),
+            effects: VisualEffects::default(),
             extent: Extent2D::new(width, height),
             assets,
             audio: Playback::new(),
@@ -193,7 +198,13 @@ impl Session {
         }
         self.update_button_hover();
         let scene = self.vm.scene();
-        if !self.dirty && self.rendered.as_ref() == Some(scene) {
+        let effect = match self.wait {
+            Wait::Timer(until_ms) => TimedEffect::from_scene(scene, until_ms, self.now),
+            _ => None,
+        };
+        let scene_changed =
+            self.dirty || self.rendered.as_ref() != Some(scene) || self.effects.active != effect;
+        if !scene_changed && effect.is_none() {
             return Ok(0);
         }
         let options = match &self.wait {
@@ -217,8 +228,24 @@ impl Session {
         };
         self.gpu.begin_access();
         let result = self
-            .textures
-            .draw(&mut self.gpu, FrameTarget::Main, projection.frame);
+            .effects
+            .update(
+                &mut self.gpu,
+                effect,
+                self.extent,
+                self.rendered.is_some(),
+                &self.assets,
+            )
+            .and_then(|()| {
+                self.effects.draw(
+                    &mut self.gpu,
+                    &mut self.textures,
+                    projection.frame,
+                    self.extent,
+                    self.now,
+                    scene_changed,
+                )
+            });
         self.gpu.end_access();
         result?;
         self.choices = projection.choice_areas;
@@ -339,7 +366,7 @@ impl Session {
         let input = match self.wait {
             Wait::Choice(_) => self.choice_at(x, y),
             Wait::Button => Some(Input::Button(self.button_at(x, y).unwrap_or(0))),
-            Wait::Advance | Wait::System | Wait::Timer => Some(Input::Advance),
+            Wait::Advance | Wait::System | Wait::Timer(_) => Some(Input::Advance),
             Wait::Budget | Wait::End => None,
         };
         if let Some(input) = input {
@@ -517,7 +544,7 @@ impl Session {
             }
             (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
             (Wait::Advance | Wait::Choice(_), 27) => self.secondary_click(),
-            (Wait::Advance | Wait::System | Wait::Timer, 13 | 32) => {
+            (Wait::Advance | Wait::System | Wait::Timer(_), 13 | 32) => {
                 self.input = Some(Input::Advance)
             }
             _ => {}
@@ -598,7 +625,7 @@ impl Session {
                 Yield::Advance => Request::Wait(Wait::Advance),
                 Yield::Button => Request::Wait(Wait::Button),
                 Yield::Choice(labels) => Request::Wait(Wait::Choice(labels.to_vec())),
-                Yield::Timer { .. } => Request::Wait(Wait::Timer),
+                Yield::Timer { until_ms } => Request::Wait(Wait::Timer(until_ms)),
                 Yield::End | Yield::System(SystemRequest::End) => Request::Wait(Wait::End),
                 Yield::System(request) => Request::System(request),
                 Yield::Message { title, text } => Request::Message(MenuModal::message(title, text)),

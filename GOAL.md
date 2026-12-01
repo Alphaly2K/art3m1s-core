@@ -14,7 +14,7 @@
 - Artemis、KRKR、Siglus 和 KatzeSystem2 已接入各自的 E-Mote 路径。Softpal 与 Siglus 的 fork 保留通用成就请求契约，运行时尚未接入成就回调。
 - 六套引擎的原生 GPU 播放入口共用 Host 的帧提交路径。Artemis 使用 ARFP，RFVP 使用帧租约，Siglus、KRKR 和 Sena 由适配器生成可重放的命令和纹理。macOS 的 KatzeSystem2 将带投影顶点的三角形和纹理交给共享 Host。旧 ABI 仍提供兼容入口。
 - macOS 原生验证覆盖六套引擎的合成播放输入，KatzeSystem2 的投影帧读回和 IOSurface 重绑，以及 Artemis 的 E-Mote、分组、转场、HLSL 和缩略图。macOS Host 支持串联 Anime4K 与 MetalFX。
-- 独立的 `art3m1s-rnscripter` adapter 将场景和选项投影为共用绘制命令。macOS Host 动态库通过 Metal 呈现，已用合成输入验证归档图片、文字精灵、翻译后的对话与选项，以及鼠标和键盘分支选择。Flutter 到原生 Host 的验证覆盖悬停、脚本右键等待、滚轮、键盘捕获和暂停时取消按压。脚本右键菜单及 `systemcall save/load` 使用共享绘制命令呈现存档槽和确认页。右键菜单支持对话回想、跳读与暂时隐藏对白。脚本消息和 CSV 读写已接入 macOS Host。官方按钮示例验证了图块悬停、离开恢复和按钮返回值。Flutter 已接通导入、播放、冻结恢复、每游戏翻译补丁与在线翻译。原生验证还覆盖音频暂停后从原位置继续、AB 循环衔接、编号存档与全局变量恢复。构建使用独立的固定版本源码检出。
+- 独立的 `art3m1s-rnscripter` adapter 将场景和选项投影为共用绘制命令。macOS Host 动态库通过 Metal 呈现，已用合成输入验证归档图片、文字精灵、翻译后的对话与选项，以及鼠标和键盘分支选择。Flutter 到原生 Host 的验证覆盖悬停、脚本右键等待、滚轮、键盘捕获和暂停时取消按压。脚本右键菜单及 `systemcall save/load` 使用共享绘制命令呈现存档槽和确认页。右键菜单支持对话回想、跳读与暂时隐藏对白。脚本消息和 CSV 读写已接入 macOS Host。官方按钮示例验证了图块悬停、离开恢复和按钮返回值。Metal 读回核对了 2–18 号转场、规则图平铺、马赛克、震屏和转场暂停恢复。Flutter 已接通导入、播放、冻结恢复、每游戏翻译补丁与在线翻译。原生验证还覆盖音频暂停后从原位置继续、AB 循环衔接、编号存档与全局变量恢复。构建使用独立的固定版本源码检出。
 
 ## 待办
 
