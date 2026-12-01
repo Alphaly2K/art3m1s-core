@@ -22,10 +22,25 @@ pub fn project_menu_frame<'a>(
     rows: &[MenuRow<'_>],
     selected: Option<usize>,
 ) -> Result<InteractiveFrame<'a>, String> {
+    project_menu_frame_with_body(scene, extent, assets, title, None, rows, selected)
+}
+
+/// Overlay a menu with optional wrapped text between the heading and its rows.
+/// Text is clipped to the available area above the input rows.
+pub fn project_menu_frame_with_body<'a>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a impl FrameAssets,
+    title: &str,
+    body: Option<&str>,
+    rows: &[MenuRow<'_>],
+    selected: Option<usize>,
+) -> Result<InteractiveFrame<'a>, String> {
     let (mut scope, _) = project_scene(scene, extent, assets, &[], None)?;
     let choice_areas = scope.menu(
         extent,
         title,
+        body,
         rows,
         selected,
         scene.dialogue_font.as_deref(),
@@ -41,6 +56,7 @@ impl<A: FrameAssets> Projection<'_, A> {
         &mut self,
         extent: Extent2D,
         title: &str,
+        body: Option<&str>,
         rows: &[MenuRow<'_>],
         selected: Option<usize>,
         font: Option<&str>,
@@ -53,11 +69,12 @@ impl<A: FrameAssets> Projection<'_, A> {
 
         self.menu_rect([0, 0, width, height], color([0; 3], 144));
         let has_title = !title.is_empty();
+        let body = body.filter(|text| !text.trim().is_empty());
         let lines = rows
             .len()
             .saturating_add(usize::from(has_title))
             .min(i32::MAX as usize) as i32;
-        if lines == 0 {
+        if lines == 0 && body.is_none() {
             return Vec::new();
         }
 
@@ -65,9 +82,16 @@ impl<A: FrameAssets> Projection<'_, A> {
         let padding = (height / 48).min((panel_width - 1) / 2).min(10);
         let inner_width = panel_width - 2 * padding;
         let available_height = height - 2 * (height / 20 + padding);
-        let line_height = (available_height / lines).clamp(1, 36);
+        let reserved_lines = if body.is_some() { 3 } else { 0 };
+        let line_height = (available_height / lines.saturating_add(reserved_lines)).clamp(1, 36);
         let visible_lines = lines.min(available_height / line_height);
-        let panel_height = visible_lines * line_height + 2 * padding;
+        let rows_height = visible_lines * line_height;
+        let body_height = if body.is_some() {
+            available_height - rows_height
+        } else {
+            0
+        };
+        let panel_height = rows_height + body_height + 2 * padding;
         let panel_x = (width - panel_width) / 2;
         let panel_y = (height - panel_height) / 2;
         self.menu_rect(
@@ -85,6 +109,10 @@ impl<A: FrameAssets> Projection<'_, A> {
                 [240, 242, 244],
             );
             y += line_height;
+        }
+        if let Some(text) = body.filter(|_| body_height > 0) {
+            self.menu_body(text, [x, y, inner_width, body_height], font);
+            y += body_height;
         }
         let visible_rows = visible_lines.saturating_sub(i32::from(has_title)) as usize;
         let mut choice_areas = Vec::new();
@@ -138,11 +166,33 @@ impl<A: FrameAssets> Projection<'_, A> {
                 (units > max_units).then_some(offset)
             })
             .unwrap_or(text.len());
-        let caption = self.caption(&text[..end], &window, TextDirection::Horizontal, font, rgb);
-        for mut command in caption.draw {
-            command.clip_bounds = Some(rect.map(|value| value as f32));
-            self.push(command);
-        }
+        let caption = self.caption(
+            &text[..end],
+            &window,
+            TextDirection::Horizontal,
+            font,
+            rgb,
+            Some(rect),
+        );
+        caption.draw.into_iter().for_each(|draw| self.push(draw));
+    }
+
+    fn menu_body(&mut self, text: &str, rect: [i32; 4], font: Option<&str>) {
+        let [x, y, width, height] = rect;
+        let size = height.clamp(1, 16);
+        let inset = (width / 16).min(8);
+        let mut window = caption_window([x + inset, y], [size; 2]);
+        window.grid[0] = ((width - 2 * inset) / size).max(1);
+        window.spacing[1] = 3;
+        let caption = self.caption(
+            text,
+            &window,
+            TextDirection::Horizontal,
+            font,
+            [222, 229, 235],
+            Some(rect),
+        );
+        caption.draw.into_iter().for_each(|draw| self.push(draw));
     }
 }
 
@@ -224,5 +274,48 @@ mod tests {
                 .count(),
             13
         );
+    }
+
+    #[test]
+    fn lookback_wraps_utf8_and_keeps_navigation_below_the_body() {
+        let rows = ["Previous", "Next", "Back"].map(|text| MenuRow {
+            text,
+            enabled: true,
+        });
+        let body = format!("{}\n{}", "台詞".repeat(10), "続".repeat(180));
+        let frame = project_menu_frame_with_body(
+            &Scene::default(),
+            Extent2D::new(320, 240),
+            &LabelAssets,
+            "History",
+            Some(&body),
+            &rows,
+            Some(0),
+        )
+        .unwrap();
+        assert_eq!(frame.choice_areas.len(), rows.len());
+        for (index, area) in frame.choice_areas.iter().enumerate() {
+            let [x, y, width, height] = area.rect;
+            assert!(y >= 0 && y + height <= 240);
+            assert_eq!(
+                frame.choice_at(x + width / 2, y + height / 2),
+                Some(Input::Choose(index))
+            );
+        }
+        let first_row_top = frame.choice_areas[0].rect[1] as f32;
+        let mut glyph_rows = frame
+            .frame
+            .draw
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let [_, top, _, height] = command.clip_bounds?;
+                (top + height == first_row_top).then_some(command.transform.translation.y)
+            })
+            .collect::<Vec<_>>();
+        assert!(glyph_rows.iter().all(|&y| y < first_row_top));
+        assert!(glyph_rows.len() < body.chars().count());
+        glyph_rows.dedup();
+        assert!(glyph_rows.len() > 2);
     }
 }

@@ -9,11 +9,11 @@ use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::FrameTextures;
 use art3m1s_render::{Extent2D, FrameTarget, GpuBackend};
 use art3m1s_rnscripter::{
-    ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame,
+    ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame_with_body,
 };
 use rnscripter::{
-    Background, ButtonKey, ImageSpec, ImageTransparency, Input, Program, Scene, ScriptEncoding,
-    ScriptFormat, SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
+    Background, Button, ButtonKey, ImageSpec, ImageTransparency, Input, Program, Scene,
+    ScriptEncoding, ScriptFormat, SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
 use rnscripter::host_io::{Saves, local_time};
@@ -27,6 +27,7 @@ mod menu;
 
 const MAX_REQUESTS_PER_TICK: usize = 32;
 const INSTRUCTION_BUDGET: usize = 2048;
+const SKIP_INTERVAL_MS: u64 = 60;
 
 #[derive(Default, PartialEq, Eq)]
 enum Wait {
@@ -56,8 +57,10 @@ pub(crate) struct Session {
     held_keys: HashSet<u32>,
     key_release_pending: HashSet<u32>,
     pointer: Option<[i32; 2]>,
+    hovered_atlas: Option<Button>,
     release_pending: [bool; 2],
     menu: Option<MenuModal>,
+    skip_at: Option<u64>,
     wait: Wait,
     focused: Option<usize>,
     choices: Vec<ChoiceArea>,
@@ -107,8 +110,10 @@ impl Session {
             held_keys: HashSet::new(),
             key_release_pending: HashSet::new(),
             pointer: None,
+            hovered_atlas: None,
             release_pending: [false; 2],
             menu: None,
+            skip_at: None,
             wait: Wait::Budget,
             focused: None,
             choices: Vec::new(),
@@ -161,6 +166,7 @@ impl Session {
         self.started = true;
         if self.menu.is_none() && self.wait != Wait::End {
             self.now = self.now.saturating_add(u64::from(delta_ms));
+            self.queue_skip_input();
             let has_input = self.input.is_some();
             if has_input && self.wait == Wait::Button {
                 self.key_release_pending.clear();
@@ -183,9 +189,7 @@ impl Session {
             self.flush()?;
             return Ok(2);
         }
-        if self.menu.is_none() {
-            self.update_button_hover();
-        }
+        self.update_button_hover();
         let scene = self.vm.scene();
         if !self.dirty && self.rendered.as_ref() == Some(scene) {
             return Ok(0);
@@ -194,14 +198,15 @@ impl Session {
             Wait::Choice(labels) => labels.as_slice(),
             _ => &[],
         };
-        let display = self.with_default_text_window(scene);
+        let display = self.display_scene(scene);
         let display = display.as_ref().unwrap_or(scene);
         let projection = if let Some(menu) = &self.menu {
-            project_menu_frame(
+            project_menu_frame_with_body(
                 display,
                 self.extent,
                 &self.assets,
                 menu.title().unwrap_or_default(),
+                menu.body(),
                 &self.menu_rows(menu),
                 Some(menu.selected()),
             )?
@@ -261,10 +266,18 @@ impl Session {
     }
 
     fn update_button_hover(&mut self) {
-        if self.wait == Wait::Button {
-            let id = self.pointer.and_then(|[x, y]| self.button_at(x, y));
-            self.dirty |= self.vm.set_button_hover(id);
-        }
+        let hit = if self.wait == Wait::Button && self.menu.is_none() {
+            self.pointer.and_then(|[x, y]| self.hit_button(x, y))
+        } else {
+            None
+        };
+        let hovered = match hit {
+            Some(ButtonHit::Atlas(button)) => Some(button),
+            _ => None,
+        };
+        self.dirty |= self.hovered_atlas != hovered;
+        self.hovered_atlas = hovered;
+        self.dirty |= self.vm.set_button_hover(hit.map(ButtonHit::id));
     }
 
     pub fn pointer_button(&mut self, button: u32, pressed: bool, x: i32, y: i32) {
@@ -308,6 +321,7 @@ impl Session {
             return;
         }
         self.set_pointer_position(x, y);
+        self.set_skipping(false);
         let input = match self.wait {
             Wait::Choice(_) => self.choice_at(x, y),
             Wait::Button => Some(Input::Button(self.button_at(x, y).unwrap_or(0))),
@@ -343,8 +357,12 @@ impl Session {
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<i32> {
+        self.hit_button(x, y).map(ButtonHit::id)
+    }
+
+    fn hit_button(&self, x: i32, y: i32) -> Option<ButtonHit> {
         if let Some(Input::Button(id)) = self.choice_at(x, y) {
-            return Some(id);
+            return Some(ButtonHit::Control(id));
         }
         let scene = self.vm.scene();
         for button in &scene.sprite_buttons {
@@ -359,7 +377,7 @@ impl Session {
             };
             let [left, top] = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
             if contains([left, top], [width, height], x, y) {
-                return Some(button.id);
+                return Some(ButtonHit::Control(button.id));
             }
         }
         if scene.text_buttons_enabled() {
@@ -375,14 +393,15 @@ impl Session {
                 Ok(())
             });
             if let Err(id) = hit {
-                return Some(id);
+                return Some(ButtonHit::Control(id));
             }
         }
         scene
             .buttons
             .iter()
             .find(|button| button.contains(x, y))
-            .map(|button| button.id)
+            .copied()
+            .map(ButtonHit::Atlas)
     }
 
     fn sprite_size(&self, sprite: &rnscripter::Sprite) -> Option<[u32; 2]> {
@@ -530,6 +549,23 @@ impl Session {
         self.translation.lock().unwrap().take(capacity)
     }
 
+    fn set_skipping(&mut self, enabled: bool) {
+        self.skip_at = enabled.then_some(self.now);
+        self.vm.set_fast_forwarding(enabled);
+    }
+
+    fn queue_skip_input(&mut self) {
+        if let Some(advance_at) = self.skip_at
+            && self.input.is_none()
+            && (self.vm.is_revealing_text()
+                || (self.now >= advance_at
+                    && (self.wait == Wait::Advance || self.vm.is_text_button_wait())))
+        {
+            self.input = Some(Input::AdvanceSilently);
+            self.skip_at = Some(self.now.saturating_add(SKIP_INTERVAL_MS));
+        }
+    }
+
     fn run(&mut self) -> Result<Wait, String> {
         for _ in 0..MAX_REQUESTS_PER_TICK {
             self.vm.set_voice_playing(self.audio.voice_playing());
@@ -564,6 +600,9 @@ impl Session {
                     return Err("writing CSV files is unavailable in this host".into());
                 }
             };
+            if self.vm.take_stop_skip_request() {
+                self.set_skipping(false);
+            }
             self.assets
                 .set_archives(self.vm.archive_enabled(), self.vm.sar_paths())?;
             for event in self.vm.take_audio() {
@@ -675,29 +714,47 @@ impl Session {
         Ok(())
     }
 
-    fn with_default_text_window(&self, scene: &Scene) -> Option<Scene> {
-        if scene.text_window.is_some()
-            || !scene.text_window_visible
-            || matches!(self.wait, Wait::Choice(_))
-        {
+    fn display_scene(&self, scene: &Scene) -> Option<Scene> {
+        let needs_window = scene.text_window.is_none()
+            && scene.text_window_visible
+            && !matches!(self.wait, Wait::Choice(_));
+        if !needs_window && self.hovered_atlas.is_none() {
             return None;
         }
-        let [width, height] = [self.extent.width as i32, self.extent.height as i32];
-        let top = (height - 124).max(0);
         let mut display = scene.clone();
-        display.text_window = Some(TextWindow {
-            origin: [24, top + 8],
-            grid: [((width - 48) / 20).max(1), 4],
-            font_size: [20; 2],
-            spacing: [0, 4],
-            char_delay_ms: 0,
-            bold: false,
-            shadow: true,
-            surface: Background::Color([12, 20, 30]),
-            bounds: [16, top, (width - 16).max(16), height.saturating_sub(1)],
-            bounds_image: None,
-        });
+        display.selected_button = self.hovered_atlas.or(scene.selected_button);
+        if needs_window {
+            let [width, height] = [self.extent.width as i32, self.extent.height as i32];
+            let top = (height - 124).max(0);
+            display.text_window = Some(TextWindow {
+                origin: [24, top + 8],
+                grid: [((width - 48) / 20).max(1), 4],
+                font_size: [20; 2],
+                spacing: [0, 4],
+                char_delay_ms: 0,
+                bold: false,
+                shadow: true,
+                surface: Background::Color([12, 20, 30]),
+                bounds: [16, top, (width - 16).max(16), height.saturating_sub(1)],
+                bounds_image: None,
+            });
+        }
         Some(display)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ButtonHit {
+    Atlas(Button),
+    Control(i32),
+}
+
+impl ButtonHit {
+    fn id(self) -> i32 {
+        match self {
+            Self::Atlas(button) => button.id,
+            Self::Control(id) => id,
+        }
     }
 }
 

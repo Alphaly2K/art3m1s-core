@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::convert::Infallible;
-
 use art3m1s_render::host::SceneFrame;
 use art3m1s_render::{DrawCommand, Extent2D};
 use glam::{Affine2, Vec2};
@@ -60,6 +58,7 @@ impl<A: FrameAssets> Projection<'_, A> {
                 button.direction,
                 scene.dialogue_font.as_deref(),
                 if button.hovered { [255; 3] } else { [204; 3] },
+                None,
             );
             caption.anchor(button.position);
             if let Some(bounds) = caption
@@ -110,6 +109,7 @@ impl<A: FrameAssets> Projection<'_, A> {
                 TextDirection::Horizontal,
                 scene.dialogue_font.as_deref(),
                 [255; 3],
+                None,
             );
             let [left, top, right, bottom] = caption.bounds.map_or([x, y, x, y], |bounds| bounds.0);
             let area = Bounds([
@@ -147,10 +147,16 @@ impl<A: FrameAssets> Projection<'_, A> {
         direction: TextDirection,
         font: Option<&str>,
         rgb: [u8; 3],
+        clip: Option<[i32; 4]>,
     ) -> Caption {
         let mut caption = Caption::default();
         let axis = direction.inline_axis();
-        let placed = window.position_text(label, [0, 0], direction, |character, origin| {
+        let _ = window.position_text(label, [0, 0], direction, |character, origin| {
+            if let Some([_, top, _, height]) = clip
+                && origin[1] >= top.saturating_add(height)
+            {
+                return Err(());
+            }
             let size = window.font_size;
             let mut cell = size;
             if character.is_ascii() || ('\u{ff61}'..='\u{ff9f}').contains(&character) {
@@ -173,14 +179,13 @@ impl<A: FrameAssets> Projection<'_, A> {
                 caption.include(position, quad.clip.quad_size.map(|size| size as i32));
                 let transform =
                     Affine2::from_translation(Vec2::from_array(position.map(|axis| axis as f32)));
-                caption.draw.push(quad.command(transform, color(rgb, 255)));
+                let mut command = quad.command(transform, color(rgb, 255));
+                command.clip_bounds = clip.map(|rect| rect.map(|value| value as f32));
+                caption.draw.push(command);
             }
-            Ok::<(), Infallible>(())
+            Ok(())
         });
-        match placed {
-            Ok(_) => caption,
-            Err(error) => match error {},
-        }
+        caption
     }
 }
 

@@ -46,6 +46,7 @@ impl Session {
             self.vm.right_menu().unwrap_or_default(),
             self.vm.saving_allowed() && self.saves.is_some(),
         );
+        self.set_skipping(false);
         self.vm.set_auto_mode(false, self.now);
         self.show_menu(menu);
         self.play_menu_sound(MenuSound::Open);
@@ -70,10 +71,16 @@ impl Session {
             SystemRequest::Menu => self.open_system_menu(),
             SystemRequest::Reset => self.show_menu(MenuModal::confirm(MenuConfirmation::Reset)),
             SystemRequest::End => self.show_menu(MenuModal::confirm(MenuConfirmation::Quit)),
-            SystemRequest::AutoMode => self.vm.set_auto_mode(true, self.now),
-            SystemRequest::Skip | SystemRequest::Lookback | SystemRequest::WindowErase => {
-                return false;
+            SystemRequest::AutoMode => {
+                self.set_skipping(false);
+                self.vm.set_auto_mode(true, self.now);
             }
+            SystemRequest::Skip => {
+                self.vm.set_auto_mode(false, self.now);
+                self.set_skipping(true);
+            }
+            SystemRequest::Lookback => self.show_history(0),
+            SystemRequest::WindowErase => return false,
         }
         true
     }
@@ -121,10 +128,7 @@ impl Session {
 
     fn menu_action_enabled(&self, action: MenuAction) -> bool {
         match action {
-            MenuAction::EmptySlot
-            | MenuAction::System(
-                SystemRequest::Skip | SystemRequest::Lookback | SystemRequest::WindowErase,
-            ) => false,
+            MenuAction::EmptySlot | MenuAction::System(SystemRequest::WindowErase) => false,
             MenuAction::System(SystemRequest::Load) => self.saves.is_some(),
             _ => true,
         }
@@ -147,6 +151,7 @@ impl Session {
                 }
             }
             MenuAction::SlotPage { saving, page } => self.show_slots(saving, page),
+            MenuAction::History(index) => self.show_history(index),
             MenuAction::Confirm(action) => self.show_menu(MenuModal::confirm(action)),
             MenuAction::Back => self.return_from_menu(),
             MenuAction::Confirmed(action) => match action {
@@ -171,7 +176,13 @@ impl Session {
         }
     }
 
+    fn show_history(&mut self, index: usize) {
+        let menu = MenuModal::history(self.vm.lookback_pages(), index);
+        self.show_menu(menu);
+    }
+
     fn resume_after_menu_restore(&mut self) {
+        self.set_skipping(false);
         self.dismiss_menu();
         self.wait = Wait::Budget;
         self.focused = None;

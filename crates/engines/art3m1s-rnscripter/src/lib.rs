@@ -6,7 +6,7 @@ mod choices;
 mod menu;
 
 pub use choices::{ChoiceArea, InteractiveFrame};
-pub use menu::{MenuRow, project_menu_frame};
+pub use menu::{MenuRow, project_menu_frame, project_menu_frame_with_body};
 
 use std::collections::HashSet;
 
