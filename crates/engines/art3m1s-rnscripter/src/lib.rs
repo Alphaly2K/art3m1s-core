@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashSet;
+
+use art3m1s_render::host::{DrawPass, FrameTexture, SceneFrame};
+use art3m1s_render::{
+    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, Extent2D, TextureId, TextureInfo,
+};
+use glam::{Affine2, Vec2};
+use rnscripter::{
+    Background, Button, DialogueGlyph, ImageSpec, ImageTransparency, Scene, Sprite,
+    StandingPosition, TextDirection, TextImageSpec,
+};
+
+/// A Host texture lookup for an image sheet or a rasterized text sprite.
+pub enum ImageSource<'a> {
+    Raster(ImageSpec<'a>),
+    Text(&'a Sprite),
+}
+
+pub struct GlyphTexture<'a> {
+    pub texture: FrameTexture<'a>,
+    /// Top-left position of the bitmap relative to the script's glyph origin.
+    pub offset: [i32; 2],
+}
+
+/// Provide prepared CPU textures for a frame. An unavailable texture is omitted
+/// until the next projection. Each distinct live texture needs a stable, nonzero ID.
+pub trait FrameAssets {
+    fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>>;
+    fn glyph(
+        &self,
+        glyph: DialogueGlyph<'_>,
+        direction: TextDirection,
+        bold: bool,
+    ) -> Option<GlyphTexture<'_>>;
+}
+
+/// Project a published NScripter scene into the shared rendering representation.
+pub fn project_frame<'a>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a impl FrameAssets,
+) -> Result<SceneFrame<'a>, String> {
+    let mut scope = Projection {
+        assets,
+        frame: SceneFrame {
+            draw: DrawList::new(),
+            textures: Vec::new(),
+            pass: DrawPass::Clear(match &scene.background {
+                Background::Color(rgb) => color(*rgb, 255),
+                Background::Image(_) => [0., 0., 0., 1.],
+            }),
+        },
+        ids: HashSet::new(),
+    };
+    let view = Vec2::new(extent.width as f32, extent.height as f32);
+    if let Background::Image(path) = &scene.background
+        && let Some(sheet) = scope.image(path, ImageTransparency::Copy, 0)?
+    {
+        scope.push(sheet.command(
+            Affine2::from_translation(((view - sheet.size()) / 2.).trunc()),
+            [1.; 4],
+        ));
+    }
+    if !scene.sprites_hidden {
+        for (_, sprite) in scene
+            .sprites
+            .range((
+                std::ops::Bound::Excluded(scene.standing_layer),
+                std::ops::Bound::Unbounded,
+            ))
+            .rev()
+        {
+            scope.sprite(sprite)?;
+        }
+    }
+    for (position, path) in scene.standing_back_to_front() {
+        if let Some(sheet) = scope.image(
+            path,
+            ImageTransparency::KeyTopLeft,
+            scene.standing_cell(position),
+        )? {
+            let [width, height] = sheet.size().to_array();
+            let center = match position {
+                StandingPosition::Left => (view.x / 4.).trunc(),
+                StandingPosition::Center => (view.x / 2.).trunc(),
+                StandingPosition::Right => (view.x * 3. / 4.).trunc(),
+            };
+            let baseline = scene
+                .standing_baseline(position)
+                .map_or(view.y, |y| y as f32);
+            let origin = Vec2::new(center - (width / 2.).trunc(), baseline - height);
+            scope.push(sheet.command(Affine2::from_translation(origin), [1.; 4]));
+        }
+    }
+    if scene.window_behind_sprites {
+        scope.upper_layers(scene)?;
+    }
+    if !scene.sprites_hidden {
+        for (_, sprite) in scene.sprites.range(..=scene.standing_layer).rev() {
+            scope.sprite(sprite)?;
+        }
+    }
+    if !scene.window_behind_sprites {
+        scope.upper_layers(scene)?;
+    }
+    if let (Some(path), Some(button)) = (&scene.button_atlas, scene.selected_button) {
+        scope.button(path, button)?;
+    }
+    Ok(scope.frame)
+}
+
+struct Projection<'a, A> {
+    assets: &'a A,
+    frame: SceneFrame<'a>,
+    ids: HashSet<TextureId>,
+}
+
+impl<'a, A: FrameAssets> Projection<'a, A> {
+    fn image(
+        &mut self,
+        path: &str,
+        mode: ImageTransparency,
+        cell: u16,
+    ) -> Result<Option<Quad>, String> {
+        let spec = ImageSpec::parse(path, mode)?;
+        Ok(self
+            .assets
+            .image(ImageSource::Raster(spec))
+            .and_then(|texture| self.bind(texture, spec.cells, cell)))
+    }
+
+    fn sprite(&mut self, sprite: &Sprite) -> Result<(), String> {
+        if !sprite.visible || sprite.opacity == 0 {
+            return Ok(());
+        }
+        let quad = if let Some(style) = &sprite.multiline_text {
+            self.text_sprite(sprite, style.colors.len())
+        } else if TextImageSpec::is_tagged(&sprite.image) {
+            self.text_sprite(sprite, TextImageSpec::parse(&sprite.image)?.colors.len())
+        } else {
+            self.image(&sprite.image, ImageTransparency::KeyTopLeft, sprite.cell)?
+        };
+        let Some(quad) = quad else { return Ok(()) };
+        let origin = Vec2::new(sprite.x as f32, sprite.y as f32);
+        let transform = if let Some(effect) = sprite.transform {
+            let scale = Vec2::new(
+                effect.scale_percent[0] as f32,
+                effect.scale_percent[1] as f32,
+            ) / 100.;
+            if scale.x == 0. || scale.y == 0. {
+                return Ok(());
+            }
+            Affine2::from_scale_angle_translation(
+                scale,
+                -(effect.angle_degrees_ccw % 360) as f32 * std::f32::consts::PI / 180.,
+                origin,
+            ) * Affine2::from_translation(-quad.size() / 2.)
+        } else {
+            Affine2::from_translation(origin)
+        };
+        self.push(quad.command(transform, color([255; 3], sprite.opacity)));
+        Ok(())
+    }
+
+    fn text_sprite(&mut self, sprite: &Sprite, cells: usize) -> Option<Quad> {
+        let cells = u16::try_from(cells).ok()?;
+        let texture = self.assets.image(ImageSource::Text(sprite))?;
+        self.bind(texture, cells, sprite.cell)
+    }
+
+    fn upper_layers(&mut self, scene: &Scene) -> Result<(), String> {
+        if !scene.extended_sprites_hidden {
+            for sprite in scene.extended_sprites.values().rev() {
+                self.sprite(sprite)?;
+            }
+        }
+        if scene.text_window_visible
+            && let Some(window) = &scene.text_window
+        {
+            let [left, top, right, bottom] = window.bounds;
+            let origin = Vec2::new(left as f32, top as f32);
+            match &window.surface {
+                Background::Color(rgb) if *rgb != [255; 3] => {
+                    let default_size = [
+                        right.saturating_sub(left).saturating_add(1).max(1),
+                        bottom.saturating_sub(top).saturating_add(1).max(1),
+                    ];
+                    let size = match &window.bounds_image {
+                        Some(path) => self
+                            .image(path, ImageTransparency::Copy, 0)?
+                            .map(|quad| quad.clip.quad_size),
+                        None => None,
+                    }
+                    .unwrap_or(default_size.map(|axis| axis as f32));
+                    let quad = Quad::solid(size);
+                    self.push(quad.command(Affine2::from_translation(origin), color(*rgb, 104)));
+                }
+                Background::Image(path) => {
+                    if let Some(quad) = self.image(path, ImageTransparency::Copy, 0)? {
+                        self.push(quad.command(Affine2::from_translation(origin), [1.; 4]));
+                    }
+                }
+                _ => {}
+            }
+            scene.position_dialogue(|glyph| {
+                if let Some(texture) = self.assets.glyph(glyph, scene.text_direction, window.bold)
+                    && let Some(quad) = self.bind(texture.texture, 1, 0)
+                {
+                    let pos = Vec2::from_array(std::array::from_fn(|idx| {
+                        glyph.origin[idx].saturating_add(texture.offset[idx]) as f32
+                    }));
+                    if window.shadow {
+                        let offset =
+                            Vec2::from_array(scene.text_shadow_offset.map(|axis| axis as f32));
+                        self.push(quad.command(
+                            Affine2::from_translation(pos + offset),
+                            color([20, 17, 18], 255),
+                        ));
+                    }
+                    let rgb = glyph.link.map_or([255; 3], |link| link.color);
+                    self.push(quad.command(Affine2::from_translation(pos), color(rgb, 255)));
+                }
+                Ok::<(), String>(())
+            })?;
+        }
+        Ok(())
+    }
+
+    fn button(&mut self, path: &str, button: Button) -> Result<(), String> {
+        let [x, y, width, height] = button.rect;
+        let [source_x, source_y] = button.source;
+        let (Ok(source_x), Ok(source_y), Ok(width), Ok(height)) = (
+            u32::try_from(source_x),
+            u32::try_from(source_y),
+            u32::try_from(width),
+            u32::try_from(height),
+        ) else {
+            return Ok(());
+        };
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let Some(mut quad) = self.image(path, ImageTransparency::KeyTopLeft, 0)? else {
+            return Ok(());
+        };
+        if source_x.saturating_add(width) > quad.info.width
+            || source_y.saturating_add(height) > quad.info.height
+        {
+            return Ok(());
+        }
+        let extent = Vec2::new(quad.info.width as f32, quad.info.height as f32);
+        quad.clip = ClipRect {
+            uv_offset: (Vec2::new(source_x as f32, source_y as f32) / extent).to_array(),
+            uv_scale: (Vec2::new(width as f32, height as f32) / extent).to_array(),
+            quad_size: [width as f32, height as f32],
+        };
+        self.push(quad.command(
+            Affine2::from_translation(Vec2::new(x as f32, y as f32)),
+            [1.; 4],
+        ));
+        Ok(())
+    }
+
+    fn bind(&mut self, texture: FrameTexture<'a>, cells: u16, cell: u16) -> Option<Quad> {
+        if texture.id == TextureId(0) || texture.extent.height == 0 {
+            return None;
+        }
+        let width = texture.extent.width.checked_div(u32::from(cells))?;
+        if width == 0 {
+            return None;
+        }
+        let extent = texture.extent;
+        let step = width as f32 / extent.width as f32;
+        let quad = Quad {
+            texture: texture.id,
+            info: TextureInfo {
+                width: extent.width,
+                height: extent.height,
+            },
+            clip: ClipRect {
+                uv_offset: [f32::from(cell.min(cells - 1)) * step, 0.],
+                uv_scale: [step, 1.],
+                quad_size: [width as f32, extent.height as f32],
+            },
+        };
+        if self.ids.insert(texture.id) {
+            self.frame.textures.push(texture);
+        }
+        Some(quad)
+    }
+
+    fn push(&mut self, command: DrawCommand) {
+        self.frame.draw.push(command);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Quad {
+    texture: TextureId,
+    info: TextureInfo,
+    clip: ClipRect,
+}
+
+impl Quad {
+    fn solid(size: [f32; 2]) -> Self {
+        let info = TextureInfo {
+            width: 1,
+            height: 1,
+        };
+        Self {
+            texture: TextureId(0),
+            info,
+            clip: ClipRect {
+                quad_size: size,
+                ..ClipRect::full(info)
+            },
+        }
+    }
+
+    fn size(self) -> Vec2 {
+        Vec2::from_array(self.clip.quad_size)
+    }
+
+    fn command(self, transform: Affine2, [red, green, blue, opacity]: [f32; 4]) -> DrawCommand {
+        DrawCommand {
+            texture: self.texture,
+            size: self.info,
+            transform,
+            opacity,
+            blend: BlendMode::Alpha,
+            color: ColorFilter {
+                multiply: [red, green, blue],
+                ..ColorFilter::default()
+            },
+            clip: self.clip,
+            clip_bounds: None,
+            shader: None,
+            mesh: None,
+            stencil: None,
+            native_emote: None,
+        }
+    }
+}
+
+fn color([r, g, b]: [u8; 3], a: u8) -> [f32; 4] {
+    [r, g, b, a].map(|value| f32::from(value) / 255.)
+}

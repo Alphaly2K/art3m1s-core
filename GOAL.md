@@ -14,9 +14,10 @@
 - Artemis、KRKR、Siglus 和 KatzeSystem2 已接入各自的 E-Mote 路径。Softpal 与 Siglus 的 fork 保留通用成就请求契约，运行时尚未接入成就回调。
 - 六套引擎的原生 GPU 播放入口共用 Host 的帧提交路径。Artemis 使用 ARFP，RFVP 使用帧租约，Siglus、KRKR 和 Sena 由适配器生成可重放的命令和纹理。macOS 的 KatzeSystem2 将带投影顶点的三角形和纹理交给共享 Host。旧 ABI 仍提供兼容入口。
 - macOS 原生验证覆盖六套引擎的合成播放输入，KatzeSystem2 的投影帧读回和 IOSurface 重绑，以及 Artemis 的 E-Mote、分组、转场、HLSL 和缩略图。macOS Host 支持串联 Anime4K 与 MetalFX。
+- 独立的 `art3m1s-rnscripter` adapter 将 RNScripter 的场景投影为共用绘制命令。macOS Metal 读回已核对合成项目的背景、精灵和翻译后的对话字形。构建使用独立的固定版本源码检出。
 
 ## 待办
 
 1. 以实际发行游戏补齐跨平台验证。覆盖着色器与 E-Mote、输入与窗口行为、A/B BGM、存档恢复和会话切换。按各平台的实际发行配置核对渲染、设备音频和包内依赖。
-2. 用独立适配 crate 接入 RNScripter。先验证游戏导入、通用绘制命令、选项输入和每游戏翻译补丁，再覆盖 Host 文件、音频、存档和会话恢复。构建使用可复现的 RNScripter 版本。
+2. 将 RNScripter adapter 接入 Flutter。实现游戏导入、选项输入、Host 资源与字形、每游戏翻译补丁、音频、存档和会话恢复。
 3. 评估 xsystem35-sdl2 和 xsystem4 的接入及发行方式。xsystem35-sdl2 优先验证软件帧输出。xsystem4 单独验证 Host 管理 OpenGL 渲染的边界。

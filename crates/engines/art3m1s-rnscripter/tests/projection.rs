@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use std::borrow::Cow;
+
+use art3m1s_render::host::{FramePixels, FrameTexture};
+use art3m1s_render::{Extent2D, TextureId};
+use art3m1s_rnscripter::{FrameAssets, GlyphTexture, ImageSource, project_frame};
+use rnscripter::{DialogueGlyph, ImageTransparency, Program, TextDirection, Vm, Yield};
+
+struct SyntheticAssets;
+
+impl FrameAssets for SyntheticAssets {
+    fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
+        let ImageSource::Raster(spec) = source else {
+            return None;
+        };
+        let id = match spec.path {
+            "background.bmp" => 1,
+            "back.bmp" => 2,
+            "portrait.bmp" => 3,
+            "front.bmp" => {
+                assert_eq!(spec.transparency, ImageTransparency::Alpha);
+                assert_eq!(spec.cells, 2);
+                4
+            }
+            "extended.bmp" => 5,
+            _ => return None,
+        };
+        Some(texture(id))
+    }
+
+    fn glyph(
+        &self,
+        glyph: DialogueGlyph<'_>,
+        _direction: TextDirection,
+        _bold: bool,
+    ) -> Option<GlyphTexture<'_>> {
+        (glyph.character == 'A').then(|| GlyphTexture {
+            texture: texture(6),
+            offset: [2, 3],
+        })
+    }
+}
+
+fn texture(id: u64) -> FrameTexture<'static> {
+    FrameTexture {
+        id: TextureId(id),
+        revision: Some(1),
+        extent: Extent2D::new(8, 4),
+        pixels: FramePixels::Rgba8(Cow::Borrowed(&[255; 8 * 4 * 4])),
+    }
+}
+
+#[test]
+fn projects_published_layers_and_dialogue_in_script_order() {
+    let source = r#"*start
+bg "background.bmp",1
+humanz 5
+lsp 9,"back.bmp",0,0
+underline 100
+ld l,"portrait.bmp",1
+lsp 2,":a/2;front.bmp",4,5,128
+cell 2,1
+lsp2 1,"extended.bmp",40,60,100,100,0
+print 1
+setwindow 10,20,4,2,16,16,0,0,0,0,0,#ffffff,0,0,319,239
+`A@
+end
+"#;
+    let program = Program::parse(source).unwrap();
+    let mut vm = Vm::from_owned(program);
+    assert_eq!(vm.run(0, None, 100).unwrap(), Yield::Advance);
+    let size = Extent2D::new(320, 240);
+    let mut scene = vm.scene().clone();
+    let frame = project_frame(&scene, size, &SyntheticAssets).unwrap();
+    let ids = |commands: &[art3m1s_render::DrawCommand]| {
+        commands
+            .iter()
+            .map(|command| command.texture.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&frame.draw.commands), [1, 2, 3, 4, 5, 6]);
+    let [background, _, portrait, front, extended, glyph] = &frame.draw.commands[..] else {
+        unreachable!();
+    };
+    assert_eq!(background.transform.translation.to_array(), [156., 118.]);
+    assert_eq!(portrait.transform.translation.to_array(), [76., 96.]);
+    assert_eq!(front.clip.uv_offset, [0.5, 0.]);
+    assert_eq!(front.clip.quad_size, [4., 4.]);
+    assert_eq!(front.opacity, 128. / 255.);
+    assert_eq!(extended.transform.translation.to_array(), [36., 58.]);
+    assert_eq!(glyph.transform.translation.to_array(), [12., 23.]);
+
+    scene.window_behind_sprites = true;
+    let frame = project_frame(&scene, size, &SyntheticAssets).unwrap();
+    assert_eq!(ids(&frame.draw.commands), [1, 2, 3, 5, 6, 4]);
+}
