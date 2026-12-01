@@ -234,6 +234,17 @@ pub extern "C" fn arns_key(handle: *mut c_void, key: u32) {
     });
 }
 
+/// Report a keyboard transition using the same key codes as `arns_key`.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_key_event(handle: *mut c_void, key: u32, pressed: bool) {
+    ffi((), || {
+        call(handle, move |session| {
+            session.key_event(key, pressed);
+            Ok(())
+        })
+    });
+}
+
 /// Copy the latest frame. `output` must be writable for `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arns_read_rgba(

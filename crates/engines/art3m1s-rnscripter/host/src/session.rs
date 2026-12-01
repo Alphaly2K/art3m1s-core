@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -12,8 +12,8 @@ use art3m1s_rnscripter::{
     ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame,
 };
 use rnscripter::{
-    Background, ImageSpec, ImageTransparency, Input, Program, Scene, ScriptEncoding, ScriptFormat,
-    SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
+    Background, ButtonKey, ImageSpec, ImageTransparency, Input, Program, Scene, ScriptEncoding,
+    ScriptFormat, SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
 use rnscripter::host_io::{Saves, local_time};
@@ -53,6 +53,8 @@ pub(crate) struct Session {
     now: u64,
     input: Option<Input>,
     last_key: Option<u32>,
+    held_keys: HashSet<u32>,
+    key_release_pending: HashSet<u32>,
     pointer: Option<[i32; 2]>,
     release_pending: [bool; 2],
     menu: Option<MenuModal>,
@@ -102,6 +104,8 @@ impl Session {
             now: 0,
             input: None,
             last_key: None,
+            held_keys: HashSet::new(),
+            key_release_pending: HashSet::new(),
             pointer: None,
             release_pending: [false; 2],
             menu: None,
@@ -158,6 +162,9 @@ impl Session {
         if self.menu.is_none() && self.wait != Wait::End {
             self.now = self.now.saturating_add(u64::from(delta_ms));
             let has_input = self.input.is_some();
+            if has_input && self.wait == Wait::Button {
+                self.key_release_pending.clear();
+            }
             let wait = self.run()?;
             self.last_key = None;
             if wait != self.wait {
@@ -167,6 +174,7 @@ impl Session {
                 if !preserve_focus {
                     self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
                 }
+                self.key_release_pending.clear();
                 self.wait = wait;
                 self.dirty = true;
             }
@@ -394,12 +402,73 @@ impl Session {
         ])
     }
 
+    pub fn key_event(&mut self, key: u32, pressed: bool) {
+        if key > 0xff {
+            return;
+        }
+        let fresh_press = if pressed {
+            self.held_keys.insert(key)
+        } else {
+            self.held_keys.remove(&key);
+            if self.last_key == Some(key) {
+                self.last_key = None;
+            }
+            false
+        };
+        if self.wait == Wait::Button && self.menu.is_none() {
+            if let Some(input) = self.button_key_input(key) {
+                if fresh_press {
+                    if self.vm.button_activates_on_press() {
+                        self.input.get_or_insert(input);
+                    } else {
+                        self.key_release_pending.insert(key);
+                    }
+                } else if !pressed && self.key_release_pending.remove(&key) {
+                    self.input.get_or_insert(input);
+                }
+            }
+        } else if pressed {
+            self.key(key);
+        }
+    }
+
+    fn button_key_input(&self, key: u32) -> Option<Input> {
+        let shortcut = match key {
+            9 => Some(ButtonKey::Tab),
+            13 => Some(ButtonKey::Enter),
+            37 => Some(ButtonKey::Left),
+            38 => Some(ButtonKey::Up),
+            39 => Some(ButtonKey::Right),
+            40 => Some(ButtonKey::Down),
+            112..=123 => Some(ButtonKey::Function((key - 111) as u8)),
+            _ => None,
+        };
+        if let Some(key) = shortcut.filter(|&key| self.vm.captures_button_key(key)) {
+            return Some(Input::ButtonKey(key));
+        }
+        match key {
+            27 => Some(Input::Button(-1)),
+            13 | 32 => self
+                .pointer
+                .and_then(|[x, y]| self.button_at(x, y))
+                .map(Input::Button)
+                .or_else(|| self.vm.is_text_button_wait().then_some(Input::Advance)),
+            _ => None,
+        }
+    }
+
     pub fn key(&mut self, key: u32) {
         if self.menu.is_some() {
             self.menu_key(key);
             return;
         }
         self.last_key = Some(key);
+        if self.wait == Wait::Button {
+            if let Some(input) = self.button_key_input(key) {
+                self.input.get_or_insert(input);
+            }
+            return;
+        }
         match (&self.wait, key) {
             (Wait::Choice(labels), 38 | 40) if !labels.is_empty() => {
                 let current = self.focused.unwrap_or(0);
@@ -411,7 +480,7 @@ impl Session {
                 self.dirty = true;
             }
             (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
-            (Wait::Advance | Wait::Choice(_) | Wait::Button, 27) => self.secondary_click(),
+            (Wait::Advance | Wait::Choice(_), 27) => self.secondary_click(),
             (Wait::Advance | Wait::System | Wait::Timer, 13 | 32) => {
                 self.input = Some(Input::Advance)
             }
@@ -434,6 +503,9 @@ impl Session {
     pub fn set_paused(&mut self, paused: bool) {
         if paused {
             self.cancel_pointer_buttons();
+            self.held_keys.clear();
+            self.key_release_pending.clear();
+            self.last_key = None;
         }
         self.audio.set_paused(paused);
     }
@@ -520,14 +592,9 @@ impl Session {
                     });
                 }
                 Request::Keys(name) => {
-                    let pressed = matches!(
-                        (name.as_str(), self.last_key),
-                        ("return", Some(13))
-                            | ("escape", Some(27))
-                            | ("space", Some(32))
-                            | ("up", Some(38))
-                            | ("down", Some(40))
-                    );
+                    let pressed = key_code(&name).is_some_and(|key| {
+                        self.held_keys.contains(&key) || self.last_key == Some(key)
+                    });
                     self.input = Some(Input::KeyPressed(pressed));
                 }
                 Request::Pointer(position) => {
@@ -647,6 +714,35 @@ enum Request {
     SlotCaption(usize),
     SaveSlot { slot: usize, write: bool },
     ReadCsv(String),
+}
+
+fn key_code(name: &str) -> Option<u32> {
+    Some(match name {
+        " " | "space" => 32,
+        "return" | "enter" => 13,
+        "tab" => 9,
+        "escape" | "esc" => 27,
+        "backspace" => 8,
+        "shift" => 16,
+        "ctrl" | "control" => 17,
+        "alt" => 18,
+        "pageup" => 33,
+        "pagedown" => 34,
+        "left" => 37,
+        "up" => 38,
+        "right" => 39,
+        "down" => 40,
+        name => match name.as_bytes() {
+            [key] if key.is_ascii_alphanumeric() => u32::from(key.to_ascii_uppercase()),
+            _ => {
+                let function = name.strip_prefix('f')?.parse::<u32>().ok()?;
+                if !(1..=12).contains(&function) {
+                    return None;
+                }
+                111 + function
+            }
+        },
+    })
 }
 
 fn contains([left, top]: [i32; 2], [width, height]: [u32; 2], x: i32, y: i32) -> bool {
