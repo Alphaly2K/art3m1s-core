@@ -174,6 +174,56 @@ pub extern "C" fn arns_click(handle: *mut c_void, x: i32, y: i32) {
     });
 }
 
+/// Supply a pointer position in the session's stage coordinates.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_pointer_move(handle: *mut c_void, x: i32, y: i32) {
+    ffi((), || {
+        call(handle, move |session| {
+            session.move_pointer(x, y);
+            Ok(())
+        })
+    });
+}
+
+/// Report a primary (1) or secondary (2) button transition at a stage position.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_pointer_button(
+    handle: *mut c_void,
+    button: u32,
+    pressed: bool,
+    x: i32,
+    y: i32,
+) {
+    ffi((), || {
+        call(handle, move |session| {
+            session.pointer_button(button, pressed, x, y);
+            Ok(())
+        })
+    });
+}
+
+/// Cancel pending pointer releases without activating a script button.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_cancel_pointer_buttons(handle: *mut c_void) {
+    ffi((), || {
+        call(handle, |session| {
+            session.cancel_pointer_buttons();
+            Ok(())
+        })
+    });
+}
+
+/// Report one vertical scroll step.
+#[unsafe(no_mangle)]
+pub extern "C" fn arns_wheel(handle: *mut c_void, up: bool) {
+    ffi((), || {
+        call(handle, move |session| {
+            session.wheel(up);
+            Ok(())
+        })
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn arns_key(handle: *mut c_void, key: u32) {
     ffi((), || {

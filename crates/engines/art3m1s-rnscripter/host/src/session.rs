@@ -48,6 +48,8 @@ pub(crate) struct Session {
     now: u64,
     input: Option<Input>,
     last_key: Option<u32>,
+    pointer: Option<[i32; 2]>,
+    release_pending: [bool; 2],
     wait: Wait,
     focused: Option<usize>,
     choices: Vec<ChoiceArea>,
@@ -94,6 +96,8 @@ impl Session {
             now: 0,
             input: None,
             last_key: None,
+            pointer: None,
+            release_pending: [false; 2],
             wait: Wait::Budget,
             focused: None,
             choices: Vec::new(),
@@ -162,6 +166,7 @@ impl Session {
             self.flush()?;
             return Ok(2);
         }
+        self.update_button_hover();
         let scene = self.vm.scene();
         if !self.dirty && self.rendered.as_ref() == Some(scene) {
             return Ok(0);
@@ -200,30 +205,101 @@ impl Session {
         self.gpu.readback_owned(FrameTarget::Main, self.extent)
     }
 
-    pub fn click(&mut self, x: i32, y: i32) {
-        self.vm.set_pointer_position([x, y]);
-        let choice = self
-            .choices
-            .iter()
-            .rev()
-            .find(|area| area.contains(x, y))
-            .map(|area| area.input);
-        self.input = match self.wait {
-            Wait::Choice(_) => choice,
-            Wait::Button => {
-                choice.or_else(|| Some(Input::Button(self.button_at(x, y).unwrap_or(0))))
+    pub fn move_pointer(&mut self, x: i32, y: i32) {
+        if self.pointer == Some([x, y]) {
+            return;
+        }
+        self.set_pointer_position(x, y);
+        if let Some(range) = self.vm.hover_activation_range() {
+            let id = self.button_at(x, y);
+            if let Some(id) = id.filter(|id| range.contains(id)) {
+                self.input.get_or_insert(Input::Button(id));
             }
+        }
+        if let Some(Input::Choose(index)) = self.choice_at(x, y)
+            && self.focused != Some(index)
+        {
+            self.focused = Some(index);
+            self.dirty = true;
+        }
+    }
+
+    fn set_pointer_position(&mut self, x: i32, y: i32) {
+        self.pointer = Some([x, y]);
+        self.vm.set_pointer_position([x, y]);
+    }
+
+    fn update_button_hover(&mut self) {
+        if self.wait == Wait::Button {
+            let id = self.pointer.and_then(|[x, y]| self.button_at(x, y));
+            self.dirty |= self.vm.set_button_hover(id);
+        }
+    }
+
+    pub fn pointer_button(&mut self, button: u32, pressed: bool, x: i32, y: i32) {
+        let index = match button {
+            1 => 0,
+            2 => 1,
+            _ => return,
+        };
+        self.set_pointer_position(x, y);
+        let on_press = self.wait != Wait::Button || self.vm.button_activates_on_press();
+        if pressed {
+            self.release_pending[index] = !on_press;
+            if !on_press {
+                return;
+            }
+        } else if !std::mem::take(&mut self.release_pending[index]) || on_press {
+            return;
+        }
+        if button == 1 {
+            self.click(x, y);
+        } else {
+            self.secondary_click();
+        }
+    }
+
+    pub fn click(&mut self, x: i32, y: i32) {
+        self.set_pointer_position(x, y);
+        let input = match self.wait {
+            Wait::Choice(_) => self.choice_at(x, y),
+            Wait::Button => Some(Input::Button(self.button_at(x, y).unwrap_or(0))),
             Wait::Advance | Wait::System | Wait::Timer => Some(Input::Advance),
             Wait::Budget | Wait::End => None,
         };
+        if let Some(input) = input {
+            self.input.get_or_insert(input);
+        }
+    }
+
+    fn secondary_click(&mut self) {
+        if self.wait == Wait::Button {
+            self.input.get_or_insert(Input::Button(-1));
+        } else if self.vm.waiting_for_right_click() {
+            self.input.get_or_insert(Input::RightClick);
+        }
+    }
+
+    fn choice_at(&self, x: i32, y: i32) -> Option<Input> {
+        self.choices
+            .iter()
+            .rev()
+            .find(|area| area.contains(x, y))
+            .map(|area| area.input)
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<i32> {
+        if let Some(Input::Button(id)) = self.choice_at(x, y) {
+            return Some(id);
+        }
         let scene = self.vm.scene();
         for button in &scene.sprite_buttons {
             let Some(sprite) = scene.sprites.get(&button.sprite_slot) else {
                 continue;
             };
+            if !sprite.visible || scene.sprites_hidden {
+                continue;
+            }
             let Some([width, height]) = self.sprite_size(sprite) else {
                 continue;
             };
@@ -285,7 +361,7 @@ impl Session {
                 self.dirty = true;
             }
             (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
-            (Wait::Button, 27) => self.input = Some(Input::Button(-1)),
+            (Wait::Advance | Wait::Button, 27) => self.secondary_click(),
             (Wait::Advance | Wait::System | Wait::Timer, 13 | 32) => {
                 self.input = Some(Input::Advance)
             }
@@ -293,7 +369,20 @@ impl Session {
         }
     }
 
-    pub fn set_paused(&self, paused: bool) {
+    pub fn wheel(&mut self, up: bool) {
+        if self.wait == Wait::Button {
+            self.input.get_or_insert(Input::Wheel { up });
+        }
+    }
+
+    pub fn cancel_pointer_buttons(&mut self) {
+        self.release_pending = [false; 2];
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused {
+            self.cancel_pointer_buttons();
+        }
         self.audio.set_paused(paused);
     }
 
@@ -379,7 +468,7 @@ impl Session {
                     self.input = Some(Input::KeyPressed(pressed));
                 }
                 Request::Pointer(position) => {
-                    self.vm.set_pointer_position(position);
+                    self.set_pointer_position(position[0], position[1]);
                     self.input = Some(Input::Advance);
                 }
                 Request::Sprite(sprite) => {
