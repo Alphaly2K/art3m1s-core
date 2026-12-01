@@ -552,9 +552,11 @@ impl Session {
             }
             if let Some(input) = input {
                 if fresh_press {
-                    if self.vm.button_activates_on_press()
-                        || (self.vm.is_bexec_wait() && matches!(key, 17 | 32))
-                    {
+                    let on_press = match input {
+                        Input::ButtonKey(key) => self.vm.button_key_activates_on_press(key),
+                        _ => self.vm.button_activates_on_press(),
+                    };
+                    if on_press {
                         self.input.get_or_insert(input);
                     } else {
                         self.key_release_pending.insert(key);
@@ -574,6 +576,7 @@ impl Session {
             13 => Some(ButtonKey::Enter),
             16 => Some(ButtonKey::Shift),
             17 => Some(ButtonKey::Ctrl),
+            27 => Some(ButtonKey::Escape),
             32 => Some(ButtonKey::Space),
             33 => Some(ButtonKey::PageUp),
             34 => Some(ButtonKey::PageDown),
@@ -610,7 +613,7 @@ impl Session {
             return;
         }
         self.last_key = Some(key);
-        if key == 27 {
+        if key == 27 && !self.vm.captures_button_key(ButtonKey::Escape) {
             self.secondary_click();
             return;
         }
@@ -708,7 +711,10 @@ impl Session {
     fn run(&mut self) -> Result<Wait, String> {
         for _ in 0..MAX_REQUESTS_PER_TICK {
             self.vm.set_voice_playing(self.audio.voice_playing());
-            if self.vm.is_bexec_wait() && self.input == Some(Input::ButtonKey(ButtonKey::Enter)) {
+            if matches!(
+                self.input,
+                Some(Input::ButtonKey(ButtonKey::Enter | ButtonKey::Space))
+            ) {
                 self.update_button_hover();
             }
             if self.wait == Wait::Button
