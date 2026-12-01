@@ -706,6 +706,11 @@ impl Session {
                 Yield::End => Request::Wait(Wait::End),
                 Yield::System(request) => Request::System(request),
                 Yield::Message { title, text } => Request::Message(MenuModal::message(title, text)),
+                Yield::Confirm {
+                    title,
+                    text,
+                    yes_no,
+                } => Request::Message(MenuModal::script_confirmation(title, text, yes_no)),
                 Yield::FileExists(path) => Request::File(path.to_owned(), false),
                 Yield::ImageAccess(path) => Request::File(path.to_owned(), true),
                 Yield::CheckKey(name) => Request::Keys(name.to_ascii_lowercase()),

@@ -135,7 +135,9 @@ impl Session {
     }
 
     pub(super) fn activate_menu_back(&mut self) {
-        self.activate_menu_action(MenuAction::Back);
+        if let Some(action) = self.menu.as_ref().map(MenuModal::back_action) {
+            self.activate_menu_action(action);
+        }
     }
 
     fn menu_action_enabled(&self, action: MenuAction) -> bool {
@@ -166,6 +168,10 @@ impl Session {
             MenuAction::History(index) => self.show_history(index),
             MenuAction::Confirm(action) => self.show_menu(MenuModal::confirm(action)),
             MenuAction::Back => self.return_from_menu(),
+            MenuAction::Answer(accepted) => {
+                self.dismiss_menu();
+                self.input = Some(Input::Confirm(accepted));
+            }
             MenuAction::Confirmed(action) => match action {
                 MenuConfirmation::Save(slot) => match self.write_slot(slot) {
                     Ok(()) => self.return_from_menu(),
