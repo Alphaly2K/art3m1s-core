@@ -22,6 +22,7 @@ impl Session {
 
     pub(super) fn show_menu(&mut self, menu: MenuModal) {
         self.menu = Some(menu);
+        self.script_prompt = false;
         self.choices.clear();
         self.cancel_pointer_buttons();
         self.dirty = true;
@@ -29,6 +30,7 @@ impl Session {
 
     fn dismiss_menu(&mut self) {
         self.menu = None;
+        self.script_prompt = false;
         self.choices.clear();
         self.cancel_pointer_buttons();
         self.dirty = true;

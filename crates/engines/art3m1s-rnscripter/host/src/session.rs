@@ -65,6 +65,7 @@ pub(crate) struct Session {
     transparent_hit: Option<([i32; 2], Option<ButtonHit>)>,
     release_pending: [bool; 3],
     menu: Option<MenuModal>,
+    script_prompt: bool,
     dialogue_hidden: bool,
     skip_at: Option<u64>,
     wait: Wait,
@@ -121,6 +122,7 @@ impl Session {
             transparent_hit: None,
             release_pending: [false; 3],
             menu: None,
+            script_prompt: false,
             dialogue_hidden: false,
             skip_at: None,
             wait: Wait::Budget,
@@ -216,12 +218,25 @@ impl Session {
         let display = self.display_scene(scene);
         let display = display.as_ref().unwrap_or(scene);
         let projection = if let Some(menu) = &self.menu {
+            let title = menu.title().unwrap_or_default();
+            let body = menu.body();
+            let (translated_title, translated_body) = if self.script_prompt {
+                let mut translation = self.translation.lock().unwrap();
+                let mut lookup = |source| {
+                    translation
+                        .lookup(source)
+                        .filter(|text| !text.trim().is_empty())
+                };
+                (lookup(title), body.and_then(lookup))
+            } else {
+                (None, None)
+            };
             project_menu_frame_with_body(
                 display,
                 self.extent,
                 &self.assets,
-                menu.title().unwrap_or_default(),
-                menu.body(),
+                translated_title.as_deref().unwrap_or(title),
+                translated_body.as_deref().or(body),
                 &self.menu_rows(menu),
                 Some(menu.selected()),
             )?
@@ -763,6 +778,7 @@ impl Session {
         let changed = self.translation.lock().unwrap().set_enabled(enabled);
         if enabled && changed {
             self.vm.refresh_text_translations();
+            self.dirty |= self.script_prompt;
         }
     }
 
@@ -861,6 +877,7 @@ impl Session {
                 Request::Wait(wait) => return Ok(wait),
                 Request::Message(menu) => {
                     self.show_menu(menu);
+                    self.script_prompt = true;
                     return Ok(Wait::System);
                 }
                 Request::System(request) => {
