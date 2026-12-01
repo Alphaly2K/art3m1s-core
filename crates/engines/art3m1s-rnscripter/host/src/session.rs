@@ -62,7 +62,7 @@ pub(crate) struct Session {
     key_release_pending: HashSet<u32>,
     pointer: Option<[i32; 2]>,
     hovered_atlas: Option<Button>,
-    release_pending: [bool; 2],
+    release_pending: [bool; 3],
     menu: Option<MenuModal>,
     dialogue_hidden: bool,
     skip_at: Option<u64>,
@@ -117,7 +117,7 @@ impl Session {
             key_release_pending: HashSet::new(),
             pointer: None,
             hovered_atlas: None,
-            release_pending: [false; 2],
+            release_pending: [false; 3],
             menu: None,
             dialogue_hidden: false,
             skip_at: None,
@@ -351,6 +351,7 @@ impl Session {
         let index = match button {
             1 => 0,
             2 => 1,
+            3 if self.vm.captures_middle_click() => 2,
             _ => return,
         };
         if self.dialogue_hidden {
@@ -363,7 +364,7 @@ impl Session {
             if pressed {
                 if button == 1 {
                     self.click(x, y);
-                } else {
+                } else if button == 2 {
                     self.secondary_click();
                 }
             }
@@ -379,10 +380,13 @@ impl Session {
         } else if !std::mem::take(&mut self.release_pending[index]) || on_press {
             return;
         }
-        if button == 1 {
-            self.click(x, y);
-        } else {
-            self.secondary_click();
+        match button {
+            1 => self.click(x, y),
+            2 => self.secondary_click(),
+            3 if !self.stop_auto_mode() => {
+                self.input.get_or_insert(Input::MiddleClick);
+            }
+            _ => {}
         }
     }
 
@@ -542,12 +546,15 @@ impl Session {
         };
         let click_key = matches!(key, 13 | 27 | 32);
         if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
-            if click_key && fresh_press && self.stop_auto_mode() {
+            let input = self.button_key_input(key);
+            if (click_key || input.is_some()) && fresh_press && self.stop_auto_mode() {
                 return;
             }
-            if let Some(input) = self.button_key_input(key) {
+            if let Some(input) = input {
                 if fresh_press {
-                    if self.vm.button_activates_on_press() {
+                    if self.vm.button_activates_on_press()
+                        || (self.vm.is_bexec_wait() && matches!(key, 17 | 32))
+                    {
                         self.input.get_or_insert(input);
                     } else {
                         self.key_release_pending.insert(key);
@@ -565,10 +572,17 @@ impl Session {
         let shortcut = match key {
             9 => Some(ButtonKey::Tab),
             13 => Some(ButtonKey::Enter),
+            16 => Some(ButtonKey::Shift),
+            17 => Some(ButtonKey::Ctrl),
+            32 => Some(ButtonKey::Space),
+            33 => Some(ButtonKey::PageUp),
+            34 => Some(ButtonKey::PageDown),
             37 => Some(ButtonKey::Left),
             38 => Some(ButtonKey::Up),
             39 => Some(ButtonKey::Right),
             40 => Some(ButtonKey::Down),
+            48..=57 => Some(ButtonKey::Digit((key - 48) as u8)),
+            65..=90 => Some(ButtonKey::Letter(key as u8)),
             112..=123 => Some(ButtonKey::Function((key - 111) as u8)),
             _ => None,
         };
@@ -638,7 +652,7 @@ impl Session {
     }
 
     pub fn cancel_pointer_buttons(&mut self) {
-        self.release_pending = [false; 2];
+        self.release_pending = [false; 3];
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -681,7 +695,9 @@ impl Session {
             && self.input.is_none()
             && (self.vm.is_revealing_text()
                 || (self.now >= advance_at
-                    && (self.wait == Wait::Advance || self.vm.is_text_button_wait())))
+                    && (self.wait == Wait::Advance
+                        || self.vm.is_text_button_wait()
+                        || self.vm.is_bexec_wait())))
         {
             self.input = Some(Input::AdvanceSilently);
             self.skip_at = Some(self.now.saturating_add(SKIP_INTERVAL_MS));
@@ -691,6 +707,9 @@ impl Session {
     fn run(&mut self) -> Result<Wait, String> {
         for _ in 0..MAX_REQUESTS_PER_TICK {
             self.vm.set_voice_playing(self.audio.voice_playing());
+            if self.vm.is_bexec_wait() && self.input == Some(Input::ButtonKey(ButtonKey::Enter)) {
+                self.update_button_hover();
+            }
             if self.wait == Wait::Button
                 && (self.input.is_some()
                     || self

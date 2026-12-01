@@ -185,7 +185,7 @@ pub extern "C" fn arns_pointer_move(handle: *mut c_void, x: i32, y: i32) {
     });
 }
 
-/// Report a primary (1) or secondary (2) button transition at a stage position.
+/// Report a primary (1), secondary (2), or middle (3) button transition at a stage position.
 #[unsafe(no_mangle)]
 pub extern "C" fn arns_pointer_button(
     handle: *mut c_void,
