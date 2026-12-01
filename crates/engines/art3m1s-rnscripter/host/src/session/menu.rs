@@ -203,7 +203,7 @@ impl Session {
         self.set_skipping(false);
         self.dismiss_menu();
         self.wait = Wait::Budget;
-        self.focused = None;
+        self.selected_choice = None;
         self.input = None;
     }
 

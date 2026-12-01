@@ -57,7 +57,7 @@ impl<A: FrameAssets> Projection<'_, A> {
                 &window,
                 button.direction,
                 scene.dialogue_font.as_deref(),
-                if button.hovered { [255; 3] } else { [204; 3] },
+                button.label_color(),
                 None,
             );
             caption.anchor(button.position);
@@ -108,7 +108,7 @@ impl<A: FrameAssets> Projection<'_, A> {
                 &window,
                 TextDirection::Horizontal,
                 scene.dialogue_font.as_deref(),
-                [255; 3],
+                scene.choice_color(focused == Some(index)),
                 None,
             );
             let [left, top, right, bottom] = caption.bounds.map_or([x, y, x, y], |bounds| bounds.0);

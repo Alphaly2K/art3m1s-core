@@ -68,7 +68,7 @@ pub(crate) struct Session {
     dialogue_hidden: bool,
     skip_at: Option<u64>,
     wait: Wait,
-    focused: Option<usize>,
+    selected_choice: Option<usize>,
     choices: Vec<ChoiceArea>,
     rendered: Option<Scene>,
     dirty: bool,
@@ -124,7 +124,7 @@ impl Session {
             dialogue_hidden: false,
             skip_at: None,
             wait: Wait::Budget,
-            focused: None,
+            selected_choice: None,
             choices: Vec::new(),
             rendered: None,
             dirty: true,
@@ -177,14 +177,15 @@ impl Session {
             self.now = self.now.saturating_add(u64::from(delta_ms));
             self.queue_skip_input();
             let has_input = self.input.is_some();
+            let choosing = matches!(self.input, Some(Input::Choose(_)));
             let wait = self.run()?;
             self.last_key = None;
-            if wait != self.wait {
+            if wait != self.wait || choosing {
                 let preserve_focus = !has_input
                     && matches!((&self.wait, &wait),
                     (Wait::Choice(old), Wait::Choice(next)) if old.len() == next.len());
                 if !preserve_focus {
-                    self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
+                    self.selected_choice = matches!(wait, Wait::Choice(_)).then_some(0);
                 }
                 self.cancel_pointer_buttons();
                 self.key_release_pending.clear();
@@ -225,7 +226,13 @@ impl Session {
                 Some(menu.selected()),
             )?
         } else {
-            project_interactive_frame(display, self.extent, &self.assets, options, self.focused)?
+            project_interactive_frame(
+                display,
+                self.extent,
+                &self.assets,
+                options,
+                self.vm.choice_hover(),
+            )?
         };
         self.gpu.begin_access();
         let result = self
@@ -322,11 +329,15 @@ impl Session {
                 self.input.get_or_insert(Input::ButtonHit(id));
             }
         }
-        if let Some(Input::Choose(index)) = self.choice_at(x, y)
-            && self.focused != Some(index)
-        {
-            self.focused = Some(index);
-            self.dirty = true;
+        if matches!(self.wait, Wait::Choice(_)) {
+            let choice = match self.choice_at(x, y) {
+                Some(Input::Choose(index)) => Some(index),
+                _ => None,
+            };
+            if choice.is_some() {
+                self.selected_choice = choice;
+            }
+            self.dirty |= self.vm.set_choice_hover(choice);
         }
     }
 
@@ -694,15 +705,15 @@ impl Session {
         }
         match (&self.wait, key) {
             (Wait::Choice(labels), 38 | 40) if !labels.is_empty() => {
-                let current = self.focused.unwrap_or(0);
-                self.focused = Some(if key == 38 {
+                let current = self.selected_choice.unwrap_or(0);
+                self.selected_choice = Some(if key == 38 {
                     current.checked_sub(1).unwrap_or(labels.len() - 1)
                 } else {
                     (current + 1) % labels.len()
                 });
-                self.dirty = true;
+                self.dirty |= self.vm.set_choice_hover(self.selected_choice);
             }
-            (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
+            (Wait::Choice(_), 13 | 32) => self.input = self.selected_choice.map(Input::Choose),
             (Wait::Advance | Wait::System | Wait::Timer(_), 13 | 32) => {
                 self.input = Some(Input::Advance)
             }
@@ -946,6 +957,7 @@ impl Session {
             .load_game_at(&data, self.now)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         self.dirty = true;
+        self.selected_choice = self.vm.choice_hover();
         self.choices.clear();
         Ok(())
     }
