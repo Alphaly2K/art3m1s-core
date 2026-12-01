@@ -400,6 +400,9 @@ impl Session {
         }
         self.set_pointer_position(x, y);
         self.set_skipping(false);
+        if self.handle_click_before_wait(false) {
+            return;
+        }
         let input = match self.wait {
             Wait::Choice(_) => self.choice_at(x, y),
             Wait::Button => Some(Input::Button(self.button_at(x, y).unwrap_or(0))),
@@ -411,10 +414,37 @@ impl Session {
         }
     }
 
+    fn stop_auto_mode(&mut self) -> bool {
+        let active = self.vm.auto_mode();
+        if active {
+            self.vm.set_auto_mode(false, self.now);
+        }
+        active
+    }
+
+    fn handle_click_before_wait(&mut self, right: bool) -> bool {
+        if self.input.is_some() || self.stop_auto_mode() {
+            return true;
+        }
+        if !self.vm.trigger_click_trap(right) {
+            return false;
+        }
+        self.set_skipping(false);
+        self.wait = Wait::Budget;
+        self.cancel_pointer_buttons();
+        self.dirty = true;
+        true
+    }
+
     fn secondary_click(&mut self) {
         if self.menu.is_some() {
             self.activate_menu_back();
-        } else if self.wait == Wait::Button {
+            return;
+        }
+        if self.handle_click_before_wait(true) {
+            return;
+        }
+        if self.wait == Wait::Button {
             self.input.get_or_insert(Input::Button(-1));
         } else if self.vm.waiting_for_right_click() {
             self.input.get_or_insert(Input::RightClick);
@@ -512,7 +542,11 @@ impl Session {
             }
             false
         };
+        let click_key = matches!(key, 13 | 27 | 32);
         if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
+            if click_key && fresh_press && self.stop_auto_mode() {
+                return;
+            }
             if let Some(input) = self.button_key_input(key) {
                 if fresh_press {
                     if self.vm.button_activates_on_press() {
@@ -524,7 +558,7 @@ impl Session {
                     self.input.get_or_insert(input);
                 }
             }
-        } else if pressed {
+        } else if pressed && (fresh_press || !click_key) {
             self.key(key);
         }
     }
@@ -563,6 +597,13 @@ impl Session {
             return;
         }
         self.last_key = Some(key);
+        if key == 27 {
+            self.secondary_click();
+            return;
+        }
+        if matches!(key, 13 | 32) && self.handle_click_before_wait(false) {
+            return;
+        }
         if self.wait == Wait::Button {
             if let Some(input) = self.button_key_input(key) {
                 self.input.get_or_insert(input);
@@ -580,7 +621,6 @@ impl Session {
                 self.dirty = true;
             }
             (Wait::Choice(_), 13) => self.input = self.focused.map(Input::Choose),
-            (Wait::Advance | Wait::Choice(_), 27) => self.secondary_click(),
             (Wait::Advance | Wait::System | Wait::Timer(_), 13 | 32) => {
                 self.input = Some(Input::Advance)
             }
@@ -594,7 +634,7 @@ impl Session {
         }
         if self.menu.is_some() {
             self.move_menu_selection(up);
-        } else if self.wait == Wait::Button {
+        } else if !self.stop_auto_mode() && self.wait == Wait::Button {
             self.input.get_or_insert(Input::Wheel { up });
         }
     }
