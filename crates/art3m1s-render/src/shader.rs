@@ -18,6 +18,14 @@ pub const SPRITE_NEAREST_SHADER: &str = "sprite-nearest";
 /// Sprite sampling constrained to its source rectangle, with filtering across
 /// the projected pixel footprint when the sprite is reduced.
 pub const SPRITE_RESAMPLE_SHADER: &str = "sprite-resample";
+/// Sample the upper-left texel of each square in the source texture. The first
+/// `block_size` value is the side length in source pixels, rounded to at least 1.
+/// Available on Metal.
+pub const SPRITE_MOSAIC_SHADER: &str = "sprite-mosaic";
+/// Reveal a sprite with the red channel of `mask_texture`. `progress` is in
+/// `[0, 1]`. Set `soft` to 1 for gradual coverage or leave it at 0 for a cutoff.
+/// Available on Metal.
+pub const SPRITE_RULE_REVEAL_SHADER: &str = "sprite-rule-reveal";
 
 #[cfg(any(feature = "gl", feature = "metal", feature = "vulkan"))]
 pub(crate) fn sprite_sample_rect(command: &crate::draw::DrawCommand) -> [f32; 4] {

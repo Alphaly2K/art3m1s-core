@@ -32,6 +32,7 @@ struct SpriteUniforms {
     float4 emote_clip_rect;
     float4 emote_wipe;
     float4 sample_rect;
+    float4 sprite_effect; // mosaic block size, rule enabled, rule progress, soft rule
 };
 
 struct EffectUniforms {
@@ -53,14 +54,24 @@ vertex RasterData sprite_vertex(
     return out;
 }
 
+uint2 texel_at_uv(float2 uv, uint2 size) {
+    return min(uint2(clamp(uv, 0.0, 1.0) * float2(size)), size - uint2(1));
+}
+
 fragment float4 sprite_fragment(
     RasterData in [[stage_in]],
     texture2d<float> source [[texture(0)]],
+    texture2d<float> rule_mask [[texture(1)]],
     sampler linear_sampler [[sampler(0)]],
     constant SpriteUniforms &uniforms [[buffer(0)]]) {
     float4 rect = uniforms.sample_rect;
     float4 color;
-    if (all(rect.zw > rect.xy)) {
+    if (uniforms.sprite_effect.x > 0.0) {
+        uint2 size = uint2(source.get_width(), source.get_height());
+        uint block = uint(min(uniforms.sprite_effect.x, float(max(size.x, size.y))));
+        uint2 origin = texel_at_uv(in.uv, size) / block * block;
+        color = source.read(origin);
+    } else if (all(rect.zw > rect.xy)) {
         float2 size = float2(source.get_width(), source.get_height());
         float2 dx = dfdx(in.uv);
         float2 dy = dfdy(in.uv);
@@ -124,6 +135,15 @@ fragment float4 sprite_fragment(
     }
     if (uniforms.opacity_flags.z != 0.0) {
         color.rgb = float3(1.0) - color.rgb;
+    }
+    if (uniforms.sprite_effect.y > 0.5) {
+        uint2 size = uint2(rule_mask.get_width(), rule_mask.get_height());
+        float rule = rule_mask.read(texel_at_uv(in.uv, size)).r;
+        float progress = uniforms.sprite_effect.z;
+        float coverage = uniforms.sprite_effect.w > 0.5
+            ? clamp(progress * 2.0 - rule, 0.0, 1.0)
+            : float(progress * 256.0 > rule * 255.0);
+        color.a *= coverage;
     }
     color.a *= uniforms.opacity_flags.x;
     return color;

@@ -35,8 +35,8 @@ pub use post_process::{
     RenderQualityPreset, SceneTarget, UpscaleConfig, UpscaleMode,
 };
 pub use shader::{
-    ALPHA_MASK_SHADER, GROUP_COMPOSITE_SHADER, RULE_TRANS_SHADER, SPRITE_NEAREST_SHADER,
-    SPRITE_RESAMPLE_SHADER, SPRITE_SHADER,
+    ALPHA_MASK_SHADER, GROUP_COMPOSITE_SHADER, RULE_TRANS_SHADER, SPRITE_MOSAIC_SHADER,
+    SPRITE_NEAREST_SHADER, SPRITE_RESAMPLE_SHADER, SPRITE_RULE_REVEAL_SHADER, SPRITE_SHADER,
 };
 pub use types::{
     BackendCapabilities, BackendInfo, BackendKind, BackendStability, Extent2D, FrameTarget,

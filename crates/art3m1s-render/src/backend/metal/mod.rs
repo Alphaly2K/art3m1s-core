@@ -89,6 +89,7 @@ struct SpriteUniforms {
     emote_clip_rect: [f32; 4],
     emote_wipe: [f32; 4],
     sample_rect: [f32; 4],
+    sprite_effect: [f32; 4],
 }
 
 #[repr(C)]
@@ -3591,9 +3592,12 @@ impl MetalBackend {
 
     fn shader_kind(&self, effect: Option<&ShaderEffect>) -> ShaderKind {
         match effect.map(|effect| effect.name.as_str()) {
-            Some(crate::shader::SPRITE_NEAREST_SHADER | crate::shader::SPRITE_RESAMPLE_SHADER) => {
-                ShaderKind::Sprite
-            }
+            Some(
+                crate::shader::SPRITE_NEAREST_SHADER
+                | crate::shader::SPRITE_RESAMPLE_SHADER
+                | crate::shader::SPRITE_MOSAIC_SHADER
+                | crate::shader::SPRITE_RULE_REVEAL_SHADER,
+            ) => ShaderKind::Sprite,
             Some(DXVK_STRAIGHT_ALPHA_INPUT) => ShaderKind::Unpremultiply,
             Some(crate::shader::PRESENT_ANTIALIAS_SHADER) => ShaderKind::PresentAntialias,
             Some(crate::shader::ALPHA_MASK_SHADER) => ShaderKind::AlphaMask,
@@ -4006,6 +4010,29 @@ fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {
     let colors = material
         .map(|material| material.corner_colors)
         .unwrap_or(default_colors);
+    let sprite_effect = command.shader.as_ref().map_or([0.0; 4], |effect| {
+        let scalar = |name: &str, default| {
+            effect
+                .uniforms
+                .get(name)
+                .and_then(|values| values.first())
+                .copied()
+                .filter(|value| value.is_finite())
+                .unwrap_or(default)
+        };
+        match effect.name.as_str() {
+            crate::shader::SPRITE_MOSAIC_SHADER => {
+                [scalar("block_size", 1.0).round().max(1.0), 0.0, 0.0, 0.0]
+            }
+            crate::shader::SPRITE_RULE_REVEAL_SHADER => [
+                0.0,
+                1.0,
+                scalar("progress", 0.0).clamp(0.0, 1.0),
+                scalar("soft", 0.0),
+            ],
+            _ => [0.0; 4],
+        }
+    });
     SpriteUniforms {
         opacity_flags: [
             command.opacity,
@@ -4034,6 +4061,7 @@ fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {
             .map(|value| value.clip_rect)
             .unwrap_or([0.0, 0.0, 1.0, 1.0]),
         sample_rect: crate::shader::sprite_sample_rect(command),
+        sprite_effect,
         emote_wipe: material
             .map(|value| [value.wipe[0], value.wipe[1], value.wipe[2], 0.0])
             .unwrap_or([0.0; 4]),
@@ -4253,6 +4281,87 @@ mod tests {
                 height: 20,
             })
         );
+    }
+
+    #[test]
+    fn native_metal_mosaic_samples_each_block_origin() {
+        let size = Extent2D::new(5, 3);
+        let mut backend = match MetalBackend::new(size.width, size.height) {
+            Ok(backend) => backend,
+            Err(error) if error == "Metal system device is unavailable" => return,
+            Err(error) => panic!("{error}"),
+        };
+        let source: Vec<u8> = (0..3)
+            .flat_map(|y| (0..5).flat_map(move |x| [x * 37 + 1, y * 67 + 3, x + y, 255]))
+            .collect();
+        let texture = backend.upload_rgba("mosaic", 5, 3, &source).unwrap().0;
+        let mut command = solid_command(size, [1.0; 3], 1.0, None);
+        command.texture = texture;
+        command.size = TextureInfo {
+            width: 5,
+            height: 3,
+        };
+        command.shader = Some(ShaderEffect {
+            name: crate::shader::SPRITE_MOSAIC_SHADER.into(),
+            uniforms: [("block_size".into(), vec![2.0])].into(),
+            mask_texture: None,
+            user_texture: None,
+        });
+        let mut frame = DrawList::new();
+        frame.push(command);
+        backend.begin_frame(FrameTarget::Main).unwrap();
+        backend.render(&frame);
+        backend.end_frame();
+        let pixels = backend.readback_owned(FrameTarget::Main, size).unwrap();
+        for y in 0..3 {
+            for x in 0..5 {
+                let index = (y * 5 + x) * 4;
+                let origin = (y / 2 * 2 * 5 + x / 2 * 2) * 4;
+                assert_eq!(&pixels[index..index + 4], &source[origin..origin + 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn native_metal_rule_reveal_multiplies_source_alpha_and_opacity() {
+        let size = Extent2D::new(4, 1);
+        let mut backend = match MetalBackend::new(size.width, size.height) {
+            Ok(backend) => backend,
+            Err(error) if error == "Metal system device is unavailable" => return,
+            Err(error) => panic!("{error}"),
+        };
+        let source = backend
+            .upload_rgba("rule-source", 1, 1, &[255, 0, 0, 128])
+            .unwrap()
+            .0;
+        let mask: Vec<u8> = [0, 64, 128, 255]
+            .into_iter()
+            .flat_map(|red| [red, 0, 0, 255])
+            .collect();
+        let mask = backend.upload_rgba("rule-mask", 4, 1, &mask).unwrap().0;
+        for (soft, expected) in [(0.0, [64, 64, 0, 0]), (1.0, [64, 48, 32, 0])] {
+            let mut command = solid_command(size, [1.0; 3], 0.5, None);
+            command.texture = source;
+            command.shader = Some(ShaderEffect {
+                name: crate::shader::SPRITE_RULE_REVEAL_SHADER.into(),
+                uniforms: [("progress".into(), vec![0.5]), ("soft".into(), vec![soft])]
+                    .into(),
+                mask_texture: Some(mask),
+                user_texture: None,
+            });
+            let mut frame = DrawList::new();
+            frame.push(command);
+            backend.begin_frame(FrameTarget::Main).unwrap();
+            backend.render(&frame);
+            backend.end_frame();
+            let pixels = backend.readback_owned(FrameTarget::Main, size).unwrap();
+            for (pixel, red) in pixels.chunks_exact(4).zip(expected) {
+                assert!(
+                    pixel[0].abs_diff(red) <= 1 && pixel[1..] == [0, 0, 255],
+                    "soft={soft}: expected red={red}, read {pixel:?}"
+                );
+            }
+        }
     }
 
     #[test]
