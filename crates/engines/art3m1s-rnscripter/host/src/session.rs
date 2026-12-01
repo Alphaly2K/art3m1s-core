@@ -785,6 +785,10 @@ impl Session {
         self.audio.set_paused(paused);
     }
 
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.vm.set_fullscreen(fullscreen);
+    }
+
     pub fn take_fullscreen_request(&mut self) -> Option<bool> {
         self.fullscreen_request.take()
     }

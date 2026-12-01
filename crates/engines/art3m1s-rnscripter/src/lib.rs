@@ -129,7 +129,8 @@ fn project_scene<'a, A: FrameAssets>(
         }
     }
     if scene.window_behind_sprites {
-        scope.upper_layers(scene)?;
+        scope.extended_sprites(scene)?;
+        scope.text_window(scene)?;
     }
     if !scene.sprites_hidden {
         for (_, sprite) in scene.sprites.range(..=scene.standing_layer).rev() {
@@ -137,7 +138,18 @@ fn project_scene<'a, A: FrameAssets>(
         }
     }
     if !scene.window_behind_sprites {
-        scope.upper_layers(scene)?;
+        scope.extended_sprites(scene)?;
+    }
+    for bar in scene.bars.values() {
+        let [x, y, width, height] = bar.rect;
+        if width > 0 && height > 0 {
+            let quad = Quad::solid([width as f32, height as f32]);
+            let origin = Vec2::new(x as f32, y as f32);
+            scope.push(quad.command(Affine2::from_translation(origin), color(bar.color, 255)));
+        }
+    }
+    if !scene.window_behind_sprites {
+        scope.text_window(scene)?;
     }
     let choice_areas = scope.choices(scene, extent, options, focused);
     if let (Some(path), Some(button)) = (&scene.button_atlas, scene.selected_button) {
@@ -205,12 +217,16 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
         self.bind(texture, cells, sprite.cell)
     }
 
-    fn upper_layers(&mut self, scene: &Scene) -> Result<(), String> {
+    fn extended_sprites(&mut self, scene: &Scene) -> Result<(), String> {
         if !scene.extended_sprites_hidden {
             for sprite in scene.extended_sprites.values().rev() {
                 self.sprite(sprite)?;
             }
         }
+        Ok(())
+    }
+
+    fn text_window(&mut self, scene: &Scene) -> Result<(), String> {
         if scene.text_window_visible
             && let Some(window) = &scene.text_window
         {
