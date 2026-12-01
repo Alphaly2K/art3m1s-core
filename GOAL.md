@@ -21,6 +21,7 @@
 - RNScripter 的 `bexec` 和 `checkkey` 接入具名按钮事件。macOS 验证覆盖中键、滚轮、键盘、悬停按钮编号、超时和快进。上一轮按钮等待结束后，迟到的键鼠释放不会推进下一轮等待。 普通按钮等待也支持脚本按需捕获 Page Up、Page Down 和鼠标中键。`getinsert` 和 `getzxc` 已通过 macOS Host 验证，返回脚本约定的值并保留 `checkkey` 事件名。 `useescspc` 区分 Escape、Space 和鼠标点击。`spclclk` 让 Space 激活当前悬停的按钮，macOS 验证覆盖触发时机及旧释放事件。 会话暂停会丢弃尚未执行的游戏输入。原生验证覆盖普通点击和按钮等待，以及暂停前已选定的脚本对话框结果。 `bsp`、`bdef` 和 `bclear` 已接入 macOS Host。Metal 读回检查了按钮的三种姿态、暂停时取消按下态、零号精灵的选中结果及清除按钮后的空白点击。 `transbtn` 和 `btrans` 按精灵帧及按钮图集的像素透明度命中。原生验证覆盖重叠按钮、图集偏移、清除后恢复矩形命中，以及鼠标静止时悬停状态保持稳定。
 - RNScripter 的 `selectcolor` 已接入标准选项和 `cselbtn`，`selectvoice` 通过 Host 混合选项音效。Metal 读回验证了初始高亮、移出选项、鼠标和键盘切换、同名后续选项重置，以及自定义按钮的颜色和脚本跳转。VM 测试验证了读档不重播展开音。签名 macOS 调试包已更新，包内含 RNScripter 播放组件和许可证。
 - RNScripter 的 `mesbox`、`yesnobox` 和 `okcancelbox` 标题及正文共用每游戏翻译。macOS 原生验证了运行中启用在线翻译、界面等待时更新译文、空译文时显示原文以及确认框默认拒绝。
+- RNScripter 支持 `puttext` 在条件分支中显示字符串变量。原生 Metal 验证覆盖同一字符串内的点击与翻页等待，以及每段对话接收在线译文。VM 存档测试覆盖在两个等待点恢复后继续显示已经求值的字符串。
 
 ## 待办
 
