@@ -316,7 +316,7 @@ impl Session {
         if let Some(range) = self.vm.hover_activation_range() {
             let id = self.button_at(x, y);
             if let Some(id) = id.filter(|id| range.contains(id)) {
-                self.input.get_or_insert(Input::Button(id));
+                self.input.get_or_insert(Input::ButtonHit(id));
             }
         }
         if let Some(Input::Choose(index)) = self.choice_at(x, y)
@@ -375,6 +375,10 @@ impl Session {
         if pressed {
             self.release_pending[index] = !on_press;
             if !on_press {
+                if button == 1 && self.input.is_none() && !self.vm.auto_mode() {
+                    let hit = self.button_at(x, y);
+                    self.dirty |= self.vm.set_button_pressed(hit);
+                }
                 return;
             }
         } else if !std::mem::take(&mut self.release_pending[index]) || on_press {
@@ -407,7 +411,10 @@ impl Session {
         }
         let input = match self.wait {
             Wait::Choice(_) => self.choice_at(x, y),
-            Wait::Button => Some(Input::Button(self.button_at(x, y).unwrap_or(0))),
+            Wait::Button => Some(
+                self.button_at(x, y)
+                    .map_or(Input::Button(0), Input::ButtonHit),
+            ),
             Wait::Advance | Wait::System | Wait::Timer(_) => Some(Input::Advance),
             Wait::Budget | Wait::End => None,
         };
@@ -598,7 +605,7 @@ impl Session {
             13 | 32 => self
                 .pointer
                 .and_then(|[x, y]| self.button_at(x, y))
-                .map(Input::Button)
+                .map(Input::ButtonHit)
                 .or_else(|| self.vm.is_text_button_wait().then_some(Input::Advance)),
             _ => None,
         }
@@ -657,6 +664,7 @@ impl Session {
 
     pub fn cancel_pointer_buttons(&mut self) {
         self.release_pending = [false; 3];
+        self.dirty |= self.vm.set_button_pressed(None);
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -730,7 +738,7 @@ impl Session {
                         .input_wait_deadline()
                         .is_some_and(|at| at <= self.now))
             {
-                self.cancel_pointer_buttons();
+                self.release_pending = [false; 3];
                 self.key_release_pending.clear();
             }
             let wait = self
