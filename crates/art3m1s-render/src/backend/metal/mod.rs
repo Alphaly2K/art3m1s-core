@@ -3322,6 +3322,7 @@ impl MetalBackend {
                     .get(&command.texture)
                     .map(|texture| texture.raw.clone())
             })
+            .or_else(|| (command.texture == TextureId(0)).then(|| self.white_texture.clone()))
             .ok_or_else(|| format!("unknown Metal texture {:?}", command.texture))?;
         let mask = mask_override
             .cloned()
