@@ -130,7 +130,8 @@ impl Playback {
             | AudioEvent::LoopBgm { .. }
             | AudioEvent::Wave { .. }
             | AudioEvent::LoadWave { .. }
-            | AudioEvent::InterfaceSound { .. } => {
+            | AudioEvent::InterfaceSound { .. }
+            | AudioEvent::LegacyWave { .. } => {
                 self.start_device()?;
                 if self.stream.is_none() {
                     return Ok(());
@@ -202,6 +203,16 @@ impl Playback {
                     .map_err(|_| "audio mixer is unavailable")?
                     .interface = Some(track);
             }
+            AudioEvent::LegacyWave { path, repeat } => {
+                mixer.legacy_wave = None;
+                drop(mixer);
+                let track = clip(self, &path, repeat, 0)?;
+                self.mixer
+                    .lock()
+                    .map_err(|_| "audio mixer is unavailable")?
+                    .legacy_wave = Some(track);
+            }
+            AudioEvent::StopLegacyWave => mixer.legacy_wave = None,
             AudioEvent::PlayLoadedWave { channel, repeat } => {
                 if let Some(track) = mixer.loaded.remove(&channel) {
                     mixer.waves.insert(channel, track);
@@ -223,6 +234,7 @@ impl Playback {
                 mixer.waves.clear();
                 mixer.loaded.clear();
                 mixer.interface = None;
+                mixer.legacy_wave = None;
             }
             AudioEvent::Volume { bus, percent } => {
                 mixer.gain[bus.index()] = f32::from(percent) / 100.0;
@@ -257,6 +269,7 @@ struct Mixer {
     waves: BTreeMap<u16, Track>,
     loaded: BTreeMap<u16, Track>,
     interface: Option<Track>,
+    legacy_wave: Option<Track>,
     gain: [f32; 3],
     paused: bool,
 }
@@ -269,6 +282,7 @@ impl Mixer {
             waves: BTreeMap::new(),
             loaded: BTreeMap::new(),
             interface: None,
+            legacy_wave: None,
             gain: [1.0; 3],
             paused: false,
         }
@@ -291,12 +305,13 @@ impl Mixer {
             let (written, _) = intro.mix(output, effect_gain);
             body.mix(&mut output[written..], effect_gain);
         }
-        if self
-            .interface
-            .as_mut()
-            .is_some_and(|track| !track.mix(output, gain[AudioBus::Effects.index()]).1)
-        {
-            self.interface = None;
+        for slot in [&mut self.interface, &mut self.legacy_wave] {
+            if slot
+                .as_mut()
+                .is_some_and(|track| !track.mix(output, gain[AudioBus::Effects.index()]).1)
+            {
+                *slot = None;
+            }
         }
         self.waves
             .retain(|&channel, track| track.mix(output, gain[wave_bus(channel).index()]).1);
@@ -491,6 +506,30 @@ mod tests {
         mixer.paused = false;
         mixer.mix(&mut next);
         assert_eq!(next, [samples[offset] * 0.5]);
+    }
+
+    #[test]
+    fn legacy_wave_uses_effects_gain_and_keeps_numbered_voice() {
+        let mut mixer = Mixer::new();
+        mixer.gain[AudioBus::Effects.index()] = 0.5;
+        mixer.legacy_wave = Some(Track::new(vec![0.25, 0.5], true, 0));
+        mixer.waves.insert(0, Track::new(vec![0.125], true, 0));
+        let mut sample = [0.0];
+        mixer.mix(&mut sample);
+        assert_eq!(sample, [0.25]);
+
+        mixer.paused = true;
+        sample.fill(0.0);
+        mixer.mix(&mut sample);
+        assert_eq!(sample, [0.0]);
+        mixer.paused = false;
+        mixer.mix(&mut sample);
+        assert_eq!(sample, [0.375]);
+
+        mixer.legacy_wave = None;
+        sample.fill(0.0);
+        mixer.mix(&mut sample);
+        assert_eq!(sample, [0.125]);
     }
 
     #[test]
