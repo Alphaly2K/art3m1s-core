@@ -20,7 +20,7 @@ impl Session {
             .collect()
     }
 
-    fn show_menu(&mut self, menu: MenuModal) {
+    pub(super) fn show_menu(&mut self, menu: MenuModal) {
         self.menu = Some(menu);
         self.choices.clear();
         self.cancel_pointer_buttons();

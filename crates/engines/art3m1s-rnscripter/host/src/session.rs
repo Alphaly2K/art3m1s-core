@@ -16,7 +16,7 @@ use rnscripter::{
     ScriptEncoding, ScriptFormat, SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
-use rnscripter::host_io::{Saves, local_time};
+use rnscripter::host_io::{AssetRequest, Saves, local_time};
 use rnscripter::host_menu::MenuModal;
 
 use crate::assets::Assets;
@@ -601,7 +601,7 @@ impl Session {
                 Yield::Timer { .. } => Request::Wait(Wait::Timer),
                 Yield::End | Yield::System(SystemRequest::End) => Request::Wait(Wait::End),
                 Yield::System(request) => Request::System(request),
-                Yield::Message { .. } => Request::Wait(Wait::System),
+                Yield::Message { title, text } => Request::Message(MenuModal::message(title, text)),
                 Yield::FileExists(path) => Request::File(path.to_owned(), false),
                 Yield::ImageAccess(path) => Request::File(path.to_owned(), true),
                 Yield::CheckKey(name) => Request::Keys(name.to_ascii_lowercase()),
@@ -615,9 +615,8 @@ impl Session {
                     write,
                 },
                 Yield::LocalClock => Request::Input(local_time()),
-                Yield::ReadCsv(path) => Request::ReadCsv(path.to_owned()),
-                Yield::WriteCsv { .. } => {
-                    return Err("writing CSV files is unavailable in this host".into());
+                request @ (Yield::ReadCsv(_) | Yield::WriteCsv { .. }) => {
+                    Request::Asset(AssetRequest::from_yield(request).expect("CSV asset request"))
                 }
             };
             if self.vm.take_stop_skip_request() {
@@ -632,6 +631,10 @@ impl Session {
             }
             match request {
                 Request::Wait(wait) => return Ok(wait),
+                Request::Message(menu) => {
+                    self.show_menu(menu);
+                    return Ok(Wait::System);
+                }
                 Request::System(request) => {
                     self.handle_menu_request(request);
                     if self.menu.is_some() || self.dialogue_hidden {
@@ -683,10 +686,9 @@ impl Session {
                     self.vm.provide_save_caption(caption);
                 }
                 Request::SaveSlot { slot, write } => self.handle_slot(slot, write)?,
-                Request::ReadCsv(path) => self
-                    .vm
-                    .provide_csv(&self.assets.read(&path)?)
-                    .map_err(|error| error.to_string())?,
+                Request::Asset(request) => {
+                    self.input = self.assets.complete_io(request, &mut self.vm)?;
+                }
             }
         }
         Ok(Wait::Budget)
@@ -783,6 +785,7 @@ impl ButtonHit {
 enum Request {
     Wait(Wait),
     System(SystemRequest),
+    Message(MenuModal),
     File(String, bool),
     Keys(String),
     Pointer([i32; 2]),
@@ -792,7 +795,7 @@ enum Request {
     SlotTime(usize),
     SlotCaption(usize),
     SaveSlot { slot: usize, write: bool },
-    ReadCsv(String),
+    Asset(AssetRequest),
 }
 
 fn key_code(name: &str) -> Option<u32> {

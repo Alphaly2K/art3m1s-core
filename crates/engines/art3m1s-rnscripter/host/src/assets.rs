@@ -158,6 +158,16 @@ impl Assets {
             .map_err(|error| error.to_string())
     }
 
+    pub(crate) fn complete_io(
+        &self,
+        request: host_io::AssetRequest,
+        vm: &mut rnscripter::Vm<'_>,
+    ) -> Result<Option<rnscripter::Input>, String> {
+        self.files
+            .complete(request, vm)
+            .map_err(|error| error.to_string())
+    }
+
     fn raster(&self, width: u32, height: u32, pixels: Vec<u8>) -> Raster {
         let id = self.next_texture.get();
         self.next_texture.set(id + 1);
