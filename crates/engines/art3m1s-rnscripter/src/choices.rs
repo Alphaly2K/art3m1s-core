@@ -168,6 +168,7 @@ impl<A: FrameAssets> Projection<'_, A> {
                 origin,
                 size,
                 font,
+                color: rgb,
                 link: None,
                 advance: cell[axis],
             };

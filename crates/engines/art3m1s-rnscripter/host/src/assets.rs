@@ -303,6 +303,7 @@ impl Assets {
                     size: window.font_size,
                     advance: 0,
                     font: key.font.as_deref(),
+                    color: [255; 3],
                     link: None,
                 };
                 if let Some((raster, offset)) =

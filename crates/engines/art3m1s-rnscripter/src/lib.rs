@@ -270,8 +270,9 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
                             color([20, 17, 18], 255),
                         ));
                     }
-                    let rgb = glyph.link.map_or([255; 3], |link| link.color);
-                    self.push(quad.command(Affine2::from_translation(pos), color(rgb, 255)));
+                    self.push(
+                        quad.command(Affine2::from_translation(pos), color(glyph.color, 255)),
+                    );
                 }
                 Ok::<(), String>(())
             })?;
