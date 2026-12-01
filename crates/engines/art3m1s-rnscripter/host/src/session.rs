@@ -175,9 +175,6 @@ impl Session {
             self.now = self.now.saturating_add(u64::from(delta_ms));
             self.queue_skip_input();
             let has_input = self.input.is_some();
-            if has_input && self.wait == Wait::Button {
-                self.key_release_pending.clear();
-            }
             let wait = self.run()?;
             self.last_key = None;
             if wait != self.wait {
@@ -187,6 +184,7 @@ impl Session {
                 if !preserve_focus {
                     self.focused = matches!(wait, Wait::Choice(_)).then_some(0);
                 }
+                self.cancel_pointer_buttons();
                 self.key_release_pending.clear();
                 self.wait = wait;
                 self.dirty = true;
@@ -693,6 +691,16 @@ impl Session {
     fn run(&mut self) -> Result<Wait, String> {
         for _ in 0..MAX_REQUESTS_PER_TICK {
             self.vm.set_voice_playing(self.audio.voice_playing());
+            if self.wait == Wait::Button
+                && (self.input.is_some()
+                    || self
+                        .vm
+                        .input_wait_deadline()
+                        .is_some_and(|at| at <= self.now))
+            {
+                self.cancel_pointer_buttons();
+                self.key_release_pending.clear();
+            }
             let wait = self
                 .vm
                 .run(self.now, self.input.take(), INSTRUCTION_BUDGET)
