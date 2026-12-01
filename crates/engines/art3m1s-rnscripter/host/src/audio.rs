@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod midi;
+
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,7 @@ pub(crate) struct Playback {
     attempted: bool,
     rate: usize,
     channels: usize,
+    midi: Option<midi::Worker>,
 }
 
 impl Playback {
@@ -31,6 +34,7 @@ impl Playback {
             attempted: false,
             rate: 0,
             channels: 0,
+            midi: None,
         }
     }
 
@@ -80,6 +84,38 @@ impl Playback {
         Ok(())
     }
 
+    fn play_bgm(
+        &mut self,
+        assets: &Assets,
+        path: &str,
+        repeat: bool,
+        offset_ms: u32,
+    ) -> Result<(), String> {
+        let bytes = assets.read(path)?;
+        check_source_size(&bytes)?;
+        let loop_start = (u64::from(offset_ms) * self.rate as u64 / 1000) as usize * self.channels;
+        if bytes.starts_with(b"MThd") {
+            if self.midi.is_none() {
+                self.midi = Some(midi::Worker::start(
+                    Arc::clone(&self.mixer),
+                    self.rate,
+                    self.channels,
+                )?);
+            }
+            return self
+                .midi
+                .as_ref()
+                .unwrap()
+                .prepare(bytes, path, repeat, loop_start);
+        }
+        let samples = decode(bytes, self.rate, self.channels)?;
+        self.mixer
+            .lock()
+            .map_err(|_| "audio mixer is unavailable")?
+            .bgm = Some(Track::new(samples, repeat, loop_start));
+        Ok(())
+    }
+
     pub(crate) fn handle(&mut self, event: AudioEvent, assets: &Assets) -> Result<(), String> {
         let clip = |playback: &Self, path: &str, repeat: bool, offset_ms: u32| {
             let encoded = assets.read(path)?;
@@ -102,6 +138,16 @@ impl Playback {
             }
             _ => {}
         }
+        if matches!(
+            event,
+            AudioEvent::Bgm { .. }
+                | AudioEvent::BgmLoopPoint { .. }
+                | AudioEvent::StopBgm
+                | AudioEvent::StopAll
+        ) && let Some(midi) = &self.midi
+        {
+            midi.cancel();
+        }
         let mut mixer = self
             .mixer
             .lock()
@@ -109,19 +155,11 @@ impl Playback {
         match event {
             AudioEvent::Bgm { path, repeat } => {
                 drop(mixer);
-                let track = clip(self, &path, repeat, 0)?;
-                self.mixer
-                    .lock()
-                    .map_err(|_| "audio mixer is unavailable")?
-                    .bgm = Some(track);
+                self.play_bgm(assets, &path, repeat, 0)?;
             }
             AudioEvent::BgmLoopPoint { path, offset_ms } => {
                 drop(mixer);
-                let track = clip(self, &path, true, offset_ms)?;
-                self.mixer
-                    .lock()
-                    .map_err(|_| "audio mixer is unavailable")?
-                    .bgm = Some(track);
+                self.play_bgm(assets, &path, true, offset_ms)?;
             }
             AudioEvent::LoopBgm { intro, body } => {
                 drop(mixer);
@@ -324,10 +362,15 @@ impl Track {
     }
 }
 
-fn decode(bytes: Vec<u8>, rate: usize, channels: usize) -> Result<Vec<f32>, String> {
+fn check_source_size(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err("audio file exceeds size limit".into());
     }
+    Ok(())
+}
+
+fn decode(bytes: Vec<u8>, rate: usize, channels: usize) -> Result<Vec<f32>, String> {
+    check_source_size(&bytes)?;
     let input = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(&Hint::new(), input, Default::default(), Default::default())
@@ -417,6 +460,37 @@ mod tests {
         bytes.extend(data_len.to_le_bytes());
         bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
         bytes
+    }
+
+    #[test]
+    fn midi_renders_audible_pcm_that_uses_the_music_controls() {
+        // One General MIDI piano note for a quarter note at the default tempo.
+        let midi = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0f\0\xc0\0\0\x90\x3c\x60\x60\x80\x3c\0\0\xff\x2f\0";
+        let samples = midi::render(midi, 48_000, 1, &|| false).unwrap().unwrap();
+        assert_eq!(samples.len(), 24_000);
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+        let offset = samples
+            .iter()
+            .position(|sample| sample.abs() > 0.01)
+            .unwrap();
+        let mut mixer = Mixer::new();
+        mixer.bgm = Some(Track::new(samples.clone(), true, offset));
+        mixer.gain[AudioBus::Music.index()] = 0.5;
+        let mut block = vec![0.0; samples.len()];
+        mixer.mix(&mut block);
+        assert!(
+            block
+                .iter()
+                .zip(&samples)
+                .all(|(out, sample)| *out == *sample * 0.5)
+        );
+        mixer.paused = true;
+        let mut next = [0.0];
+        mixer.mix(&mut next);
+        assert_eq!(next, [0.0]);
+        mixer.paused = false;
+        mixer.mix(&mut next);
+        assert_eq!(next, [samples[offset] * 0.5]);
     }
 
     #[test]
