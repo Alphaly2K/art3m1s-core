@@ -21,7 +21,7 @@ pub(super) struct Translation {
 impl Translation {
     pub(super) fn lookup(&mut self, source: &str) -> Option<String> {
         if let Some(replacement) = self.cache.get(source) {
-            return Some(replacement.clone());
+            return (!replacement.trim().is_empty()).then(|| replacement.clone());
         }
         if !self.enabled
             || source.trim().is_empty()

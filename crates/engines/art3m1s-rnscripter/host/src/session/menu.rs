@@ -7,12 +7,31 @@ use rnscripter::{AudioEvent, Input, MenuSound, SystemRequest};
 use super::{Session, Wait};
 
 impl Session {
-    pub(super) fn menu_rows<'m>(&self, menu: &'m MenuModal) -> Vec<MenuRow<'m>> {
+    pub(super) fn translate_right_menu_labels(&self, menu: &MenuModal) -> Vec<Option<String>> {
+        if !self.vm.right_menu().is_some_and(|items| !items.is_empty()) {
+            return Vec::new();
+        }
+        let mut translation = self.translation.lock().unwrap();
+        menu.labels()
+            .iter()
+            .enumerate()
+            .map(|(index, caption)| match menu.action(index) {
+                Some(MenuAction::System(_)) => translation.lookup(caption),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn menu_rows<'m>(
+        &self,
+        menu: &'m MenuModal,
+        labels: &'m [Option<String>],
+    ) -> Vec<MenuRow<'m>> {
         menu.labels()
             .iter()
             .enumerate()
             .map(|(index, text)| MenuRow {
-                text,
+                text: labels.get(index).and_then(Option::as_deref).unwrap_or(text),
                 enabled: menu
                     .action(index)
                     .is_some_and(|action| self.menu_action_enabled(action)),

@@ -222,22 +222,21 @@ impl Session {
             let body = menu.body();
             let (translated_title, translated_body) = if self.script_prompt {
                 let mut translation = self.translation.lock().unwrap();
-                let mut lookup = |source| {
-                    translation
-                        .lookup(source)
-                        .filter(|text| !text.trim().is_empty())
-                };
-                (lookup(title), body.and_then(lookup))
+                (
+                    translation.lookup(title),
+                    body.and_then(|text| translation.lookup(text)),
+                )
             } else {
                 (None, None)
             };
+            let labels = self.translate_right_menu_labels(menu);
             project_menu_frame_with_body(
                 display,
                 self.extent,
                 &self.assets,
                 translated_title.as_deref().unwrap_or(title),
                 translated_body.as_deref().or(body),
-                &self.menu_rows(menu),
+                &self.menu_rows(menu, &labels),
                 Some(menu.selected()),
             )?
         } else {
@@ -799,7 +798,7 @@ impl Session {
         let changed = self.translation.lock().unwrap().set_enabled(enabled);
         if enabled && changed {
             self.vm.refresh_text_translations();
-            self.dirty |= self.script_prompt;
+            self.dirty |= self.menu.is_some();
         }
     }
 
