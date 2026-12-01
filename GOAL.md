@@ -18,7 +18,7 @@
 - RNScripter 的 macOS Host 支持直接呈现到舞台尺寸的 BGRA IOSurface。原生像素检查通过首帧、暂停会话重绑、双会话交接和 RGBA 回读。公开试玩《泡沫》验证了标题菜单、悬停与键盘选择、从标题到首句对白的转场，以及右键菜单关闭后继续对白。标题和开场的 MIDI 背景音乐由 macOS Host 在后台合成，沿用现有音量、暂停恢复与循环。原生像素检查还验证了 Shift-JIS 脚本在页尾遇到配置标点时暂停，以及读档后继续显示剩余文字。 `_@` 和下划线加反斜杠可取消显式等待。旧存档沿用对应的脚本指令布局。
 - RNScripter 支持 `trap`、`r_trap` 和 `lr_trap`。macOS Metal 读回验证了鼠标左右键、Enter、Space 和 Esc 的跳转，以及按钮等待保留原输入、自动播放先退出、命中后目标标签的等待仍需要一次输入。`isskip` 返回当前的快进或自动播放状态。
 - RNScripter 支持 `linepage2` 的行末等待和翻页，以及 `yesnobox`、`okcancelbox` 的确认结果。macOS 原生验证覆盖横排和竖排、确认框鼠标与键盘操作、默认拒绝及 Esc 和右键取消。存档保留待处理的翻页和确认结果变量。
-- RNScripter 的 `bexec` 和 `checkkey` 接入具名按钮事件。macOS 验证覆盖中键、滚轮、键盘、悬停按钮编号、超时和快进。上一轮按钮等待结束后，迟到的键鼠释放不会推进下一轮等待。 普通按钮等待也支持脚本按需捕获 Page Up、Page Down 和鼠标中键。
+- RNScripter 的 `bexec` 和 `checkkey` 接入具名按钮事件。macOS 验证覆盖中键、滚轮、键盘、悬停按钮编号、超时和快进。上一轮按钮等待结束后，迟到的键鼠释放不会推进下一轮等待。 普通按钮等待也支持脚本按需捕获 Page Up、Page Down 和鼠标中键。`getinsert` 和 `getzxc` 已通过 macOS Host 验证，返回脚本约定的值并保留 `checkkey` 事件名。
 
 ## 待办
 

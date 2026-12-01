@@ -581,6 +581,7 @@ impl Session {
             38 => Some(ButtonKey::Up),
             39 => Some(ButtonKey::Right),
             40 => Some(ButtonKey::Down),
+            45 => Some(ButtonKey::Insert),
             48..=57 => Some(ButtonKey::Digit((key - 48) as u8)),
             65..=90 => Some(ButtonKey::Letter(key as u8)),
             112..=123 => Some(ButtonKey::Function((key - 111) as u8)),
