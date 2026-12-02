@@ -71,6 +71,7 @@ pub(crate) struct Session {
     held_keys: HashSet<u32>,
     key_release_pending: HashSet<u32>,
     pointer: Option<[i32; 2]>,
+    keyboard_button: Option<ButtonHit>,
     hovered_atlas: Option<Button>,
     transparent_hit: Option<([i32; 2], Option<ButtonHit>)>,
     release_pending: [bool; 3],
@@ -128,6 +129,7 @@ impl Session {
             held_keys: HashSet::new(),
             key_release_pending: HashSet::new(),
             pointer: None,
+            keyboard_button: None,
             hovered_atlas: None,
             transparent_hit: None,
             release_pending: [false; 3],
@@ -207,6 +209,7 @@ impl Session {
                 self.cancel_pointer_buttons();
                 self.key_release_pending.clear();
                 self.transparent_hit = None;
+                self.keyboard_button = None;
                 self.wait = wait;
                 self.dirty = true;
             }
@@ -376,7 +379,7 @@ impl Session {
             self.set_host_pointer_position(x, y);
             return;
         }
-        if self.pointer == Some([x, y]) {
+        if self.pointer == Some([x, y]) && self.keyboard_button.is_none() {
             return;
         }
         if self.dialogue_hidden {
@@ -416,14 +419,18 @@ impl Session {
     fn set_host_pointer_position(&mut self, x: i32, y: i32) {
         if self.pointer_in_stage(x, y) {
             self.set_pointer_position(x, y);
-        } else if self.pointer.take().is_some() {
-            self.transparent_hit = None;
-            self.dirty |= self.vm.set_choice_hover(None);
-            self.dirty |= self.vm.set_button_pressed(None);
+        } else {
+            self.keyboard_button = None;
+            if self.pointer.take().is_some() {
+                self.transparent_hit = None;
+                self.dirty |= self.vm.set_choice_hover(None);
+                self.dirty |= self.vm.set_button_pressed(None);
+            }
         }
     }
 
     fn set_pointer_position(&mut self, x: i32, y: i32) {
+        self.keyboard_button = None;
         let position = Some([x, y]);
         if self.pointer != position {
             self.transparent_hit = None;
@@ -432,9 +439,91 @@ impl Session {
         self.vm.set_pointer_position([x, y]);
     }
 
+    fn button_focus(&mut self) -> Option<ButtonHit> {
+        self.keyboard_button
+            .or_else(|| self.pointer.and_then(|[x, y]| self.hit_button(x, y)))
+    }
+
+    fn move_button_focus(&mut self, backwards: bool) {
+        if self.input.is_some() || self.stop_auto_mode() {
+            return;
+        }
+        let current = self.button_focus().map(ButtonHit::id);
+        let mut buttons = Vec::new();
+        let mut seen = HashSet::new();
+        let stage = [self.extent.width as i32, self.extent.height as i32];
+        let mut add = |hit: ButtonHit, [x, y, width, height]: [i32; 4]| {
+            let start = [x.max(0), y.max(0)];
+            let end = [
+                x.saturating_add(width).min(stage[0]),
+                y.saturating_add(height).min(stage[1]),
+            ];
+            if start[0] < end[0] && start[1] < end[1] && seen.insert(hit.id()) {
+                let center = std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) / 2);
+                buttons.push((hit, center));
+            }
+        };
+        let scene = self.vm.scene();
+        for &button in &scene.buttons {
+            add(ButtonHit::Atlas(button), button.rect);
+        }
+        if !scene.sprites_hidden {
+            for button in &scene.sprite_buttons {
+                if let Some(sprite) = scene.sprites.get(&button.sprite_slot)
+                    && sprite.visible
+                    && let Some((texture, width, _)) = self.sprite_sheet(sprite, true)
+                {
+                    let [x, y] = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
+                    add(
+                        ButtonHit::Control(button.id),
+                        [x, y, width as i32, texture.extent.height as i32],
+                    );
+                }
+            }
+        }
+        for area in &self.choices {
+            if let Input::Button(id) = area.input {
+                add(ButtonHit::Control(id), area.rect);
+            }
+        }
+        if scene.text_buttons_enabled() {
+            let axis = scene.text_direction.inline_axis();
+            let _ = scene.position_dialogue(|glyph| {
+                if let Some(link) = glyph.link {
+                    let [x, y] = glyph.origin;
+                    let mut size = glyph.size.map(|size| size.clamp(1, 256));
+                    size[axis] = glyph.advance;
+                    add(ButtonHit::Control(link.id), [x, y, size[0], size[1]]);
+                }
+                Ok::<_, std::convert::Infallible>(())
+            });
+        }
+        if buttons.is_empty() {
+            return;
+        }
+        let len = buttons.len();
+        let current = buttons.iter().position(|(hit, _)| Some(hit.id()) == current);
+        let index = match (current, backwards) {
+            (Some(index), false) => (index + 1) % len,
+            (Some(index), true) => index.checked_sub(1).unwrap_or(len - 1),
+            (None, false) => 0,
+            (None, true) => len - 1,
+        };
+        let (hit, center) = buttons[index];
+        self.keyboard_button = Some(hit);
+        self.vm.set_pointer_position(center);
+        if self
+            .vm
+            .hover_activation_range()
+            .is_some_and(|range| range.contains(&hit.id()))
+        {
+            self.input = Some(Input::ButtonHit(hit.id()));
+        }
+    }
+
     fn update_button_hover(&mut self) {
         let hit = if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
-            self.pointer.and_then(|[x, y]| self.hit_button(x, y))
+            self.button_focus()
         } else {
             None
         };
@@ -730,6 +819,9 @@ impl Session {
             if (click_key || input.is_some()) && fresh_press && self.stop_auto_mode() {
                 return;
             }
+            if input.is_none() && fresh_press && matches!(key, 38 | 40) {
+                self.move_button_focus(key == 38);
+            }
             if let Some(input) = input {
                 if fresh_press {
                     let on_press = match input {
@@ -776,9 +868,8 @@ impl Session {
         match key {
             27 => Some(Input::Button(-1)),
             13 | 32 => self
-                .pointer
-                .and_then(|[x, y]| self.button_at(x, y))
-                .map(Input::ButtonHit)
+                .button_focus()
+                .map(|hit| Input::ButtonHit(hit.id()))
                 .or_else(|| {
                     if self.vm.is_text_button_wait() {
                         Some(Input::Advance)
@@ -812,6 +903,8 @@ impl Session {
         if self.wait == Wait::Button {
             if let Some(input) = self.button_key_input(key) {
                 self.input.get_or_insert(input);
+            } else if matches!(key, 38 | 40) {
+                self.move_button_focus(key == 38);
             }
             return;
         }
@@ -936,6 +1029,7 @@ impl Session {
                 self.release_pending = [false; 3];
                 self.key_release_pending.clear();
                 self.transparent_hit = None;
+                self.keyboard_button = None;
             }
             let wait = match self.vm.run(self.now, self.input.take(), INSTRUCTION_BUDGET) {
                 Ok(wait) => wait,
@@ -1144,6 +1238,7 @@ impl Session {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         self.dirty = true;
         self.selected_choice = self.vm.choice_hover();
+        self.keyboard_button = None;
         self.choices.clear();
         Ok(())
     }

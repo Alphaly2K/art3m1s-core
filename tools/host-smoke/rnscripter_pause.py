@@ -26,6 +26,7 @@ def verify_pause(library):
     click = bind("click", None, handle, integer, integer)
     key = bind("key", None, handle, unsigned)
     key_event = bind("key_event", None, handle, unsigned, ffi.c_bool)
+    move = bind("pointer_move", None, handle, integer, integer)
     read = bind("read_rgba", integer, handle, ffi.c_void_p, ffi.c_size_t)
     set_translation = bind("set_translation", integer, handle, ffi.c_char_p)
     pixels = (ffi.c_ubyte * (640 * 480 * 4))()
@@ -94,6 +95,57 @@ def verify_pause(library):
             key_event(game, 13, False)
             assert tick(game, 0) == 1
             assert frame(game)[:4].hex() == "446688ff"
+        finally:
+            close(game)
+
+    with TemporaryDirectory(prefix="rnscripter-button-navigation-") as directory:
+        root = Path(directory)
+        (root / "0.txt").write_text(
+            "*define\nselectcolor #ff0000,#00ff00\ngame\n*start\nbg #102030,1\n"
+            'csel "HHHH",*first,"HHHH",*second\n*customsel\n'
+            "cselbtn 0,17,20,60\ncselbtn 1,23,20,120\nselectbtnwait %0\n"
+            "if %0=17 cselgoto 0\nif %0=23 cselgoto 1\ngoto *wrong\n"
+            "*first\nbg #224466,1\ngoto *next\n*second\nbg #446688,1\n"
+            "*next\ngetcursor\nbtnwait2 %1\nif %1=-40 bg #6688aa,1\nclick\nend\n"
+            "*wrong\nbg #a01010,1\nclick\nend\n",
+            encoding="ascii",
+        )
+        game = open_game(os.fsencode(directory))
+        assert game, "could not start RNScripter Host"
+
+        def send_key(code):
+            key_event(game, code, True)
+            key_event(game, code, False)
+
+        def highlighted(y):
+            picture = frame(game)
+            return any(
+                picture[(row * 640 + x) * 4:(row * 640 + x + 1) * 4] == bytes.fromhex("ff0000ff")
+                for row in range(y, y + 24)
+                for x in range(20, 65)
+            )
+
+        try:
+            assert tick(game, 0) == 1
+            send_key(40)
+            assert tick(game, 0) == 1 and highlighted(60)
+            send_key(40)
+            assert tick(game, 0) == 1 and highlighted(120)
+            send_key(40)
+            assert tick(game, 0) == 1 and highlighted(60)
+            move(game, 27, 123)
+            assert tick(game, 0) == 1 and highlighted(120)
+            send_key(38)
+            assert tick(game, 0) == 1 and highlighted(60)
+            key_event(game, 13, True)
+            pause(game, True)
+            pause(game, False)
+            key_event(game, 13, False)
+            assert tick(game, 0) == 0 and highlighted(60)
+            send_key(13)
+            assert tick(game, 0) == 1 and frame(game)[:4].hex() == "224466ff"
+            send_key(38)
+            assert tick(game, 0) == 1 and frame(game)[:4].hex() == "6688aaff"
         finally:
             close(game)
 
