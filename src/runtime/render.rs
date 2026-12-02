@@ -290,6 +290,7 @@ impl CoreRuntime {
         for f in RenderPipeline::new(&self.compositor).retained_files() {
             used_files.insert(f);
         }
+        used_files.extend(super::project::BUILTIN_TEXTURES.map(|(name, _)| name.to_owned()));
         self.gpu.retain(&used_files);
         (frame, text_layer_count, text_command_count)
     }
