@@ -26,7 +26,12 @@ def verify_pause(library):
     click = bind("click", None, handle, integer, integer)
     key = bind("key", None, handle, unsigned)
     read = bind("read_rgba", integer, handle, ffi.c_void_p, ffi.c_size_t)
+    set_translation = bind("set_translation", integer, handle, ffi.c_char_p)
     pixels = (ffi.c_ubyte * (640 * 480 * 4))()
+
+    def frame(game):
+        assert read(game, pixels, len(pixels)) == 0
+        return bytes(pixels)
 
     with TemporaryDirectory(prefix="rnscripter-pause-") as directory:
         (Path(directory) / "0.txt").write_text(
@@ -59,6 +64,44 @@ def verify_pause(library):
             assert tick(game, 0) == 0
             click(game, 40, 40)
             assert tick(game, 16) == 1 and first_pixel() == "446688ff"
+        finally:
+            close(game)
+
+    with TemporaryDirectory(prefix="rnscripter-history-") as directory:
+        (Path(directory) / "0.txt").write_text(
+            "*define\ngame\n*start\nbg #123456,1\n前のページ\\\n今のページ@\n"
+            "systemcall lookback\nbg #aa3300,1\nclick\nend\n",
+            encoding="utf-8-sig",
+        )
+        game = open_game(os.fsencode(directory))
+        assert game, "could not start RNScripter Host"
+        try:
+            assert tick(game, 0) == 1
+            key(game, 13)
+            assert tick(game, 0) == 1
+            key(game, 13)
+            assert tick(game, 0) == 1
+            newest = frame(game)
+            key(game, 13)
+            assert tick(game, 0) == 1
+            earlier = frame(game)
+            assert newest != earlier, "should navigate to an earlier page"
+            key(game, 40)
+            assert tick(game, 0) == 1
+            original = frame(game)
+            assert original != earlier, "should focus Back"
+
+            pause(game, True)
+            patch = '{"前のページ":"Translated previous page"}'.encode()
+            assert set_translation(game, patch) == 0
+            assert tick(game, 0) == 0 and frame(game) == original
+            pause(game, False)
+            assert tick(game, 0) == 1
+            assert frame(game) != original, "active historical page did not refresh"
+            assert set_translation(game, None) == 0
+            assert tick(game, 0) == 1 and frame(game) == original
+            key(game, 13)
+            assert tick(game, 0) == 1 and frame(game)[:4].hex() == "aa3300ff"
         finally:
             close(game)
 

@@ -4,7 +4,7 @@ use art3m1s_rnscripter::MenuRow;
 use rnscripter::host_menu::{MenuAction, MenuConfirmation, MenuModal};
 use rnscripter::{AudioEvent, Input, MenuSound, SystemRequest};
 
-use super::{Session, Wait};
+use super::{MenuContent, Session, Wait};
 
 impl Session {
     pub(super) fn translate_right_menu_labels(&self, menu: &MenuModal) -> Vec<Option<String>> {
@@ -41,7 +41,7 @@ impl Session {
 
     pub(super) fn show_menu(&mut self, menu: MenuModal) {
         self.menu = Some(menu);
-        self.script_prompt = false;
+        self.menu_content = MenuContent::Standard;
         self.choices.clear();
         self.cancel_pointer_buttons();
         self.dirty = true;
@@ -49,7 +49,7 @@ impl Session {
 
     fn dismiss_menu(&mut self) {
         self.menu = None;
-        self.script_prompt = false;
+        self.menu_content = MenuContent::Standard;
         self.choices.clear();
         self.cancel_pointer_buttons();
         self.dirty = true;
@@ -219,6 +219,7 @@ impl Session {
     fn show_history(&mut self, index: usize) {
         let menu = MenuModal::history(self.vm.lookback_pages(), index);
         self.show_menu(menu);
+        self.menu_content = MenuContent::History(index);
     }
 
     fn resume_after_menu_restore(&mut self) {

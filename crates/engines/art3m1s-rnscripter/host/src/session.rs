@@ -45,6 +45,12 @@ enum Wait {
     End,
 }
 
+enum MenuContent {
+    Standard,
+    ScriptPrompt,
+    History(usize),
+}
+
 pub(crate) struct Session {
     gpu: MetalBackend,
     textures: FrameTextures,
@@ -68,7 +74,7 @@ pub(crate) struct Session {
     transparent_hit: Option<([i32; 2], Option<ButtonHit>)>,
     release_pending: [bool; 3],
     menu: Option<MenuModal>,
-    script_prompt: bool,
+    menu_content: MenuContent,
     dialogue_hidden: bool,
     fullscreen_request: Option<bool>,
     skip_at: Option<u64>,
@@ -125,7 +131,7 @@ impl Session {
             transparent_hit: None,
             release_pending: [false; 3],
             menu: None,
-            script_prompt: false,
+            menu_content: MenuContent::Standard,
             dialogue_hidden: false,
             fullscreen_request: None,
             skip_at: None,
@@ -229,16 +235,21 @@ impl Session {
         let display = display.as_ref().unwrap_or(scene);
         let projection = if let Some(menu) = &self.menu {
             let title = menu.title().unwrap_or_default();
-            let body = menu.body();
-            let (translated_title, translated_body) = if self.script_prompt {
-                let mut translation = self.translation.lock().unwrap();
-                (
-                    translation.lookup(title),
-                    body.and_then(|text| translation.lookup(text)),
-                )
-            } else {
-                (None, None)
+            let history_page = match self.menu_content {
+                MenuContent::History(index) => self.vm.lookback_pages().nth(index),
+                _ => None,
             };
+            let body = history_page.as_deref().map(str::trim_end).or(menu.body());
+            let (translated_title, translated_body) =
+                if matches!(self.menu_content, MenuContent::ScriptPrompt) {
+                    let mut translation = self.translation.lock().unwrap();
+                    (
+                        translation.lookup(title),
+                        body.and_then(|text| translation.lookup(text)),
+                    )
+                } else {
+                    (None, None)
+                };
             let labels = self.translate_right_menu_labels(menu);
             project_menu_frame_with_body_at(
                 display,
@@ -951,7 +962,7 @@ impl Session {
                 Request::Wait(wait) => return Ok(wait),
                 Request::Message(menu) => {
                     self.show_menu(menu);
-                    self.script_prompt = true;
+                    self.menu_content = MenuContent::ScriptPrompt;
                     return Ok(Wait::System);
                 }
                 Request::System(SystemRequest::Fullscreen(enabled)) => {
