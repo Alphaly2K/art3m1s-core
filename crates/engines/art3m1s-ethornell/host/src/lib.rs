@@ -3,6 +3,7 @@
 #![cfg(target_os = "macos")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod files;
 mod session;
 
 use std::cell::RefCell;

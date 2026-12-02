@@ -3,8 +3,10 @@
 //! Projects an Ethornell frame into the shared draw format.
 
 pub use ethornell_app::host_runtime::{HostConfig, HostFrame, HostRuntime};
+pub use ethornell_app::hosted_files::{ResourceFiles, UserStore};
+pub use ethornell_archive::ArchiveSource;
 pub use ethornell_image::DecodedImage;
-pub use ethornell_render::{RenderCommand, TextRasterizer};
+pub use ethornell_render::{FontProvider, RenderCommand, TextRasterizer};
 
 use art3m1s_render::host::{DrawPass, FramePixels, FrameTexture, SceneFrame};
 use art3m1s_render::{

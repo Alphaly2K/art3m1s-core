@@ -6,7 +6,8 @@ license = "MPL-2.0"
 
 [dependencies]
 art3m1s-render = { path = "../../art3m1s-render", default-features = false }
-ethornell-app = { path = "ethornell-rs/crates/ethornell-app", default-features = false, features = ["host-driven"] }
+ethornell-app = { path = "ethornell-rs/crates/ethornell-app", default-features = false, features = ["host-driven", "hosted-files"] }
+ethornell-archive = { path = "ethornell-rs/crates/ethornell-archive" }
 ethornell-image = { path = "ethornell-rs/crates/ethornell-image" }
 ethornell-render = { path = "ethornell-rs/crates/ethornell-render", default-features = false }
 glam = "0.30"

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use art3m1s_ethornell::{HostConfig, HostRuntime, Projection, TextRasterizer};
+use art3m1s_ethornell::{FontProvider, HostConfig, HostRuntime, Projection, TextRasterizer};
+
+use crate::files::{GameFiles, Saves};
 use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::FrameTextures;
 use art3m1s_render::{Extent2D, FrameTarget, GpuBackend, NativeSurface, NativeSurfaceKind};
@@ -22,19 +25,27 @@ pub(crate) struct Session {
 
 impl Session {
     pub fn open(root: PathBuf, saves: PathBuf) -> Result<Self, String> {
-        std::fs::create_dir_all(&saves).map_err(|error| error.to_string())?;
-        let runtime = HostRuntime::create_external(HostConfig {
-            resource_root: root,
-            user_root: saves,
-            font_path: None,
-            font_data: None,
-            font_face_index: 0,
-            gbk: false,
-            backend: 0,
-            strict: false,
-            trace: false,
-            silent: false,
-        })
+        let resources = Arc::new(GameFiles::mount(&root).map_err(|error| error.to_string())?);
+        let store = Arc::new(Saves::mount(&saves).map_err(|error| error.to_string())?);
+        let user_files = store.load().map_err(|error| error.to_string())?;
+        let runtime = HostRuntime::create_external_with_io(
+            HostConfig {
+                resource_root: "/bgi-resource".into(),
+                user_root: "/bgi-user".into(),
+                font_path: None,
+                font_data: None,
+                font_face_index: 0,
+                gbk: false,
+                backend: 0,
+                strict: false,
+                trace: false,
+                silent: false,
+            },
+            resources,
+            store,
+            user_files,
+            |required| FontProvider::load_system_for_text_preferring(&["ＭＳ ゴシック"], required),
+        )
         .map_err(|error| error.to_string())?;
         let (width, height) = runtime.stage_size();
         let text = runtime.text_rasterizer();

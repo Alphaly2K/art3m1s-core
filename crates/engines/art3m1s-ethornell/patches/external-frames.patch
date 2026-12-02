@@ -1,3 +1,165 @@
+diff --git a/crates/ethornell-app/Cargo.toml b/crates/ethornell-app/Cargo.toml
+index dc22fbe..f89b67a 100644
+--- a/crates/ethornell-app/Cargo.toml
++++ b/crates/ethornell-app/Cargo.toml
+@@ -12,6 +12,7 @@ smb = ["dep:game-network", "game-network/smb"]
+ default = ["desktop-window"]
+ desktop-window = ["winit", "ethornell-render/desktop-window"]
+ host-driven = []
++hosted-files = []
+ console = ["host-driven", "ethornell-render/native-gpu"]
+ 
+ [dependencies]
+diff --git a/crates/ethornell-app/build.rs b/crates/ethornell-app/build.rs
+index 005a507..ef3443b 100644
+--- a/crates/ethornell-app/build.rs
++++ b/crates/ethornell-app/build.rs
+@@ -7,7 +7,10 @@ fn main() {
+     let unix = std::env::var_os("CARGO_CFG_UNIX").is_some();
+     // The consoles are `unix` to Rust but have no directory descriptors;
+     // like the web, they hand the engine their file roots instead.
+-    let hosted = arch == "wasm32" || os == "vita" || os == "horizon";
++    let hosted = std::env::var_os("CARGO_FEATURE_HOSTED_FILES").is_some()
++        || arch == "wasm32"
++        || os == "vita"
++        || os == "horizon";
+     if hosted {
+         println!("cargo::rustc-cfg=hosted_files");
+     } else if unix {
+diff --git a/crates/ethornell-app/src/file_policy/hosted.rs b/crates/ethornell-app/src/file_policy/hosted.rs
+index a544f6d..1ad6f8e 100644
+--- a/crates/ethornell-app/src/file_policy/hosted.rs
++++ b/crates/ethornell-app/src/file_policy/hosted.rs
+@@ -25,10 +25,19 @@ pub trait UserStore: Send + Sync {
+     /// `None` deletes the file.
+     fn persist(&self, path: &str, bytes: Option<&[u8]>);
+ 
++    fn try_persist(&self, path: &str, bytes: Option<&[u8]>) -> io::Result<()> {
++        self.persist(path, bytes);
++        Ok(())
++    }
++
++    fn rename(&self, from: &str, to: &str, bytes: &[u8]) -> io::Result<()> {
++        self.try_persist(to, Some(bytes))?;
++        self.try_persist(from, None)
++    }
++
+     /// Report an optional cache write separately from required save writes.
+     fn persist_cache(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+-        self.persist(path, Some(bytes));
+-        Ok(())
++        self.try_persist(path, Some(bytes))
+     }
+ }
+ 
+@@ -306,16 +315,32 @@ impl FilePolicy {
+                 "host_policy:101:0 no hosted file roots",
+             )
+         })?;
++        let initial = std::mem::take(&mut *backend.initial_user_files.lock().unwrap());
++        Self::from_hosted(
++            resource,
++            user,
++            backend.resources.clone(),
++            backend.store.clone(),
++            initial,
++        )
++    }
++
++    pub(crate) fn from_hosted(
++        resource: &Path,
++        user: &Path,
++        resources: Arc<dyn ResourceFiles>,
++        store: Arc<dyn UserStore>,
++        initial: Vec<(String, Vec<u8>)>,
++    ) -> io::Result<Self> {
+         let mut resource_tree = Tree::default();
+-        for (path, len) in backend.resources.list() {
+-            if key_of(&path).is_ok() {
++        for (path, len) in resources.list() {
++            if let Ok(key) = key_of(&path) && !key.is_empty() {
+                 resource_tree.insert(&path, len);
+             }
+         }
+         let mut user_tree = Tree::default();
+-        let initial = std::mem::take(&mut *backend.initial_user_files.lock().unwrap());
+         for (path, bytes) in initial {
+-            if key_of(&path).is_ok() {
++            if let Ok(key) = key_of(&path) && !key.is_empty() {
+                 user_tree.insert(&path, bytes);
+             }
+         }
+@@ -323,8 +348,8 @@ impl FilePolicy {
+             resource: resource.to_path_buf(),
+             user: user.to_path_buf(),
+             hosted: Arc::new(HostedRoots {
+-                resources: backend.resources.clone(),
+-                store: backend.store.clone(),
++                resources,
++                store,
+                 resource_tree,
+                 user_tree: Mutex::new(user_tree),
+             }),
+@@ -354,6 +379,13 @@ impl FilePolicy {
+             {
+                 continue;
+             }
++            if files.len() >= 512 {
++                return Err(io::Error::new(
++                    io::ErrorKind::InvalidData,
++                    "archive descriptor budget exceeded",
++                )
++                .into());
++            }
+             source.seek(SeekFrom::Start(0))?;
+             files.push((self.resource.join(actual), source));
+         }
+@@ -507,9 +539,16 @@ impl FilePolicy {
+             .user_tree
+             .lock()
+             .map_err(|_| io::Error::other("user tree"))?;
+-        let (_, bytes) = tree.files.remove(&from_key).ok_or_else(not_found)?;
+-        self.hosted.store.persist(&from_actual, None);
+-        self.hosted.store.persist(&to_actual, Some(&bytes));
++        if from_key == to_key {
++            return tree
++                .files
++                .contains_key(&from_key)
++                .then_some(())
++                .ok_or_else(not_found);
++        }
++        let (_, bytes) = tree.files.get(&from_key).ok_or_else(not_found)?;
++        self.hosted.store.rename(&from_actual, &to_actual, bytes)?;
++        let (_, bytes) = tree.files.remove(&from_key).unwrap();
+         tree.files.insert(to_key, (to_actual, bytes));
+         Ok(())
+     }
+@@ -520,8 +559,11 @@ impl FilePolicy {
+             .user_tree
+             .lock()
+             .map_err(|_| io::Error::other("user tree"))?;
+-        tree.files.remove(&key).ok_or_else(not_found)?;
+-        self.hosted.store.persist(&actual, None);
++        if !tree.files.contains_key(&key) {
++            return Err(not_found());
++        }
++        self.hosted.store.try_persist(&actual, None)?;
++        tree.files.remove(&key);
+         Ok(())
+     }
+     pub fn read_user(&self, name: &str) -> io::Result<Vec<u8>> {
+@@ -529,10 +571,7 @@ impl FilePolicy {
+         self.hosted.read_in(Root::User, &key, USER_FILE_LIMIT)
+     }
+     pub fn atomic_write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+-        self.write_user_file(name, bytes, |store, path| {
+-            store.persist(path, Some(bytes));
+-            Ok(())
+-        })
++        self.write_user_file(name, bytes, |store, path| store.try_persist(path, Some(bytes)))
+     }
+ 
+     pub(crate) fn write_profile_cache(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
 diff --git a/crates/ethornell-app/src/frame_presenter.rs b/crates/ethornell-app/src/frame_presenter.rs
 index 8823e2f..eb3bb71 100644
 --- a/crates/ethornell-app/src/frame_presenter.rs
@@ -167,7 +329,7 @@ index 8823e2f..eb3bb71 100644
      api: &RuntimeTraceApi,
      items: Vec<crate::graph::RuntimeGraphDrawItem>,
 diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src/host_runtime.rs
-index 8d5b12f..c1ac841 100644
+index 8d5b12f..012c235 100644
 --- a/crates/ethornell-app/src/host_runtime.rs
 +++ b/crates/ethornell-app/src/host_runtime.rs
 @@ -209,11 +209,29 @@ impl HostServices {
@@ -200,7 +362,39 @@ index 8d5b12f..c1ac841 100644
      textures: BTreeMap<String, CachedGraphTexture>,
      presenter: frame_presenter::GpuPresenter,
      font: FontArc,
-@@ -346,6 +364,8 @@ impl HostRuntime {
+@@ -240,16 +258,20 @@ impl HostRuntime {
+             return Err(EthornellError::Other("invalid GPU backend".into()));
+         }
+         let policy = file_policy::FilePolicy::new(&config.resource_root, &config.user_root)?;
+-        Self::create_with_policy(config,policy)
++        Self::create_with_policy(config,policy,None)
+     }
+     /// Existing network capability; saves and locking stay on the local host.
+     #[cfg(all(fd_policy,any(feature="nfs",feature="smb")))]
+     pub fn create_with_resources(config:HostConfig,directory:game_network::Directory)->Result<Self> {
+         if config.backend>2 {return Err(EthornellError::Other("invalid GPU backend".into()));}
+         let policy=file_policy::FilePolicy::from_network_directory(directory,&config.user_root)?;
+-        Self::create_with_policy(config,policy)
++        Self::create_with_policy(config,policy,None)
+     }
+-    fn create_with_policy(config:HostConfig,policy:file_policy::FilePolicy)->Result<Self> {
++    fn create_with_policy(
++        config: HostConfig,
++        policy: file_policy::FilePolicy,
++        system_font: Option<&dyn Fn(&str) -> Result<FontArc>>,
++    ) -> Result<Self> {
+         let writer_lock = policy.lock_writer()?;
+         policy.validate_resource_tree().map_err(|e| {
+             EthornellError::Other(format!("host_policy:301:{}", e.raw_os_error().unwrap_or(0)))
+@@ -281,6 +303,7 @@ impl HostRuntime {
+                 });
+                 match game_font {
+                     Some(font) => font,
++                    None if system_font.is_some() => system_font.unwrap()(required)?,
+                     #[cfg(target_os = "ios")]
+                     None => FontFallback::ios_primary(encoding.scenario() == encoding_rs::GBK)?,
+                     #[cfg(not(target_os = "ios"))]
+@@ -346,6 +369,8 @@ impl HostRuntime {
              policy,
              _writer_lock: writer_lock,
              renderer: None,
@@ -209,7 +403,7 @@ index 8d5b12f..c1ac841 100644
              textures: BTreeMap::new(),
              presenter: frame_presenter::GpuPresenter::default(),
              font,
-@@ -372,6 +392,52 @@ impl HostRuntime {
+@@ -372,6 +397,79 @@ impl HostRuntime {
          let fallback = self.font_fallback.clone();
          file_policy::scope(&policy, || snapshot::with_font_fallback(&font, &fallback, || f(self)))
      }
@@ -224,6 +418,33 @@ index 8d5b12f..c1ac841 100644
 +    #[cfg(feature = "host-driven")]
 +    pub fn create_external(config: HostConfig) -> Result<Self> {
 +        let mut runtime = Self::create(config)?;
++        runtime.external = Some(presentation::FrameSchedule::default());
++        let (width, height) = runtime.stage_size();
++        runtime.resize_surface(width, height)?;
++        Ok(runtime)
++    }
++
++    #[cfg(all(feature = "host-driven", hosted_files))]
++    pub fn create_external_with_io(
++        config: HostConfig,
++        resources: std::sync::Arc<dyn crate::hosted_files::ResourceFiles>,
++        store: std::sync::Arc<dyn crate::hosted_files::UserStore>,
++        user_files: Vec<(String, Vec<u8>)>,
++        system_font: impl Fn(&str) -> Result<FontArc>,
++    ) -> Result<Self> {
++        if config.font_path.is_some() {
++            return Err(EthornellError::Other(
++                "pass font bytes to a hosted session".into(),
++            ));
++        }
++        let policy = file_policy::FilePolicy::from_hosted(
++            &config.resource_root,
++            &config.user_root,
++            resources,
++            store,
++            user_files,
++        )?;
++        let mut runtime = Self::create_with_policy(config, policy, Some(&system_font))?;
 +        runtime.external = Some(presentation::FrameSchedule::default());
 +        let (width, height) = runtime.stage_size();
 +        runtime.resize_surface(width, height)?;
@@ -262,7 +483,7 @@ index 8d5b12f..c1ac841 100644
      fn sync_audio(&mut self) -> Result<()> {
          let output_ready = match self.audio.as_mut() {
              Some(audio) => audio.output_ready()?,
-@@ -379,7 +445,7 @@ impl HostRuntime {
+@@ -379,7 +477,7 @@ impl HostRuntime {
          };
          let suspended = !output_ready
              || self.paused != 0
@@ -271,7 +492,7 @@ index 8d5b12f..c1ac841 100644
              || !self.runtime.api.host.pending.is_empty()
              || self.closed;
          if suspended != self.audio_suspended {
-@@ -639,10 +705,15 @@ impl HostRuntime {
+@@ -639,10 +737,15 @@ impl HostRuntime {
          if self.closed || self.paused != 0 || !self.runtime.api.host.pending.is_empty() {
              return Ok(());
          }
@@ -289,7 +510,7 @@ index 8d5b12f..c1ac841 100644
          if kind == 3 && point.is_none() {
              // CANCEL, not a normal UP at the previous in-content coordinate:
              // an outside release must never activate a deferred button click.
-@@ -844,7 +915,9 @@ impl HostRuntime {
+@@ -844,7 +947,9 @@ impl HostRuntime {
              self.request_close()?;
          }
          let Some(renderer) = self.renderer.as_mut() else {

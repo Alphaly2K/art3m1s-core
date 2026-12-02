@@ -149,6 +149,7 @@ version = "0.1.0"
 dependencies = [
  "art3m1s-render",
  "ethornell-app",
+ "ethornell-archive",
  "ethornell-image",
  "ethornell-render",
  "glam 0.30.10",
