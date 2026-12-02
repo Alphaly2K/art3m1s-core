@@ -7,7 +7,7 @@ From the Art3m1s Core repository root, point `RNSCRIPTER_SOURCE` to a Git reposi
 ```sh
 adapter=crates/engines/art3m1s-rnscripter
 git clone "$RNSCRIPTER_SOURCE" "$adapter/rnscripter"
-git -C "$adapter/rnscripter" checkout --detach d0eafedf9447632ec620c1990af34966d37baec2
+git -C "$adapter/rnscripter" checkout --detach 5830e23ffe1f6c29bf5128da467a9caae29ed99d
 cargo test --locked --manifest-path "$adapter/Cargo.toml"
 ```
 
