@@ -8,7 +8,8 @@ mod screen_blits;
 
 pub use choices::{ChoiceArea, InteractiveFrame};
 pub use menu::{
-    MenuRow, project_menu_frame, project_menu_frame_with_body, project_menu_frame_with_body_at,
+    MenuRow, MenuView, project_menu_frame, project_menu_frame_at, project_menu_frame_with_body,
+    project_menu_frame_with_body_at,
 };
 
 use std::collections::HashSet;

@@ -2,7 +2,7 @@
 
 use art3m1s_render::Extent2D;
 use glam::{Affine2, Vec2};
-use rnscripter::{Input, Scene, TextDirection};
+use rnscripter::{Input, MenuSelectColors, Scene, TextDirection};
 
 use super::choices::caption_window;
 use super::{ChoiceArea, FrameAssets, InteractiveFrame, Projection, Quad, color, project_scene};
@@ -11,6 +11,15 @@ use super::{ChoiceArea, FrameAssets, InteractiveFrame, Projection, Quad, color, 
 pub struct MenuRow<'a> {
     pub text: &'a str,
     pub enabled: bool,
+}
+
+/// Menu content and the script's optional label palette.
+pub struct MenuView<'a> {
+    pub title: &'a str,
+    pub body: Option<&'a str>,
+    pub rows: &'a [MenuRow<'a>],
+    pub selected: Option<usize>,
+    pub colors: Option<MenuSelectColors>,
 }
 
 /// Overlay a menu on the scene. Enabled rows yield `Input::Choose` with their menu index.
@@ -51,15 +60,31 @@ pub fn project_menu_frame_with_body_at<'a>(
     selected: Option<usize>,
     now_ms: u64,
 ) -> Result<InteractiveFrame<'a>, String> {
-    let (mut scope, _) = project_scene(scene, extent, assets, &[], None, now_ms)?;
-    let choice_areas = scope.menu(
+    project_menu_frame_at(
+        scene,
         extent,
-        title,
-        body,
-        rows,
-        selected,
-        scene.dialogue_font.as_deref(),
-    );
+        assets,
+        MenuView {
+            title,
+            body,
+            rows,
+            selected,
+            colors: None,
+        },
+        now_ms,
+    )
+}
+
+/// Overlay a script menu with its label colors at the given script time.
+pub fn project_menu_frame_at<'a>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a impl FrameAssets,
+    view: MenuView<'_>,
+    now_ms: u64,
+) -> Result<InteractiveFrame<'a>, String> {
+    let (mut scope, _) = project_scene(scene, extent, assets, &[], None, now_ms)?;
+    let choice_areas = scope.menu(extent, view, scene.dialogue_font.as_deref());
     Ok(scope.finish(choice_areas))
 }
 
@@ -67,12 +92,21 @@ impl<A: FrameAssets> Projection<'_, A> {
     fn menu(
         &mut self,
         extent: Extent2D,
-        title: &str,
-        body: Option<&str>,
-        rows: &[MenuRow<'_>],
-        selected: Option<usize>,
+        view: MenuView<'_>,
         font: Option<&str>,
     ) -> Vec<ChoiceArea> {
+        let MenuView {
+            title,
+            body,
+            rows,
+            selected,
+            colors,
+        } = view;
+        let colors = colors.unwrap_or(MenuSelectColors {
+            selected: [255; 3],
+            normal: [222, 229, 235],
+            unavailable: [129, 143, 152],
+        });
         let [width, height] =
             [extent.width, extent.height].map(|axis| axis.min(i32::MAX as u32) as i32);
         if width == 0 || height == 0 {
@@ -131,12 +165,12 @@ impl<A: FrameAssets> Projection<'_, A> {
         for (index, row) in rows.iter().take(visible_rows).enumerate() {
             let rect = [x, y, inner_width, line_height];
             let text_color = if !row.enabled {
-                [129, 143, 152]
+                colors.unavailable
             } else if selected == Some(index) {
                 self.menu_rect(rect, color([54, 85, 108], 255));
-                [255; 3]
+                colors.selected
             } else {
-                [222, 229, 235]
+                colors.normal
             };
             self.menu_caption(row.text, rect, font, text_color);
             if row.enabled {
@@ -244,20 +278,29 @@ mod tests {
     }
 
     #[test]
-    fn slot_menu_fits_navigation_and_keeps_disabled_rows_out_of_hit_testing() {
+    fn slot_menu_keeps_disabled_labels_visible_without_making_them_clickable() {
         let rows: Vec<_> = (0..12)
             .map(|index| MenuRow {
                 text: "A",
                 enabled: index != 1,
             })
             .collect();
-        let frame = project_menu_frame(
+        let frame = project_menu_frame_at(
             &Scene::default(),
             Extent2D::new(320, 240),
             &LabelAssets,
-            "A",
-            &rows,
-            Some(2),
+            MenuView {
+                title: "A",
+                body: None,
+                rows: &rows,
+                selected: Some(2),
+                colors: Some(MenuSelectColors {
+                    selected: [255, 0, 0],
+                    normal: [0, 255, 0],
+                    unavailable: [0, 0, 255],
+                }),
+            },
+            0,
         )
         .unwrap();
         assert_eq!(frame.choice_areas.len(), 11);
@@ -276,16 +319,16 @@ mod tests {
             frame.choice_at(x, last_y + last_height / 2),
             Some(Input::Choose(11))
         );
-        assert_eq!(
-            frame
-                .frame
-                .draw
-                .commands
-                .iter()
-                .filter(|command| command.texture == TextureId(1))
-                .count(),
-            13
-        );
+        let labels: Vec<_> = frame
+            .frame
+            .draw
+            .commands
+            .iter()
+            .filter(|command| command.texture == TextureId(1))
+            .map(|command| command.color.multiply)
+            .collect();
+        assert_eq!(labels.len(), 13);
+        assert_eq!(labels[1..4], [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
     }
 
     #[test]

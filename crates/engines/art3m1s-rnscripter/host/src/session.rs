@@ -9,8 +9,8 @@ use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::{FramePixels, FrameTexture, FrameTextures};
 use art3m1s_render::{Extent2D, FrameTarget, GpuBackend, NativeSurface, NativeSurfaceKind};
 use art3m1s_rnscripter::{
-    ChoiceArea, FrameAssets, ImageSource, SceneEffect, project_interactive_frame_at,
-    project_menu_frame_with_body_at,
+    ChoiceArea, FrameAssets, ImageSource, MenuView, SceneEffect, project_interactive_frame_at,
+    project_menu_frame_at,
 };
 use rnscripter::{
     Background, Button, ButtonKey, ImageSpec, ImageTransparency, Input, Program, Scene,
@@ -251,14 +251,17 @@ impl Session {
                     (None, None)
                 };
             let labels = self.translate_right_menu_labels(menu);
-            project_menu_frame_with_body_at(
+            project_menu_frame_at(
                 display,
                 self.extent,
                 &self.assets,
-                translated_title.as_deref().unwrap_or(title),
-                translated_body.as_deref().or(body),
-                &self.menu_rows(menu, &labels),
-                Some(menu.selected()),
+                MenuView {
+                    title: translated_title.as_deref().unwrap_or(title),
+                    body: translated_body.as_deref().or(body),
+                    rows: &self.menu_rows(menu, &labels),
+                    selected: Some(menu.selected()),
+                    colors: self.vm.menu_select_colors(),
+                },
                 self.now,
             )?
         } else {
