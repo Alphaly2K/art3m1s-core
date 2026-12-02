@@ -212,3 +212,39 @@ end
     assert_eq!(vm.run(0, input, 100).unwrap(), Yield::End);
     assert_eq!(vm.number(2), 1);
 }
+
+#[test]
+fn atlas_copies_stay_above_the_scene_filter() {
+    let program = Program::parse(
+        r#"*start
+monocro #ff0000
+bg "background.bmp",1
+btndef "background.bmp"
+blt 0,0,4,3,0,0,4,3
+blt 0,0,4,3,4,0,4,3
+blt 6,0,4,3,-2,0,4,3
+click
+end
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&program);
+    assert_eq!(vm.run(0, None, 100).unwrap(), Yield::Advance);
+    let projected = project_interactive_frame(
+        vm.scene(),
+        Extent2D::new(12, 8),
+        &SyntheticAssets,
+        &[],
+        None,
+    )
+    .unwrap();
+    let filter = projected.filter.unwrap();
+    assert_eq!(filter.prefix_len, 1);
+    let [_, replacement, clipped] = &projected.frame.draw.commands[..] else {
+        panic!("expected a filtered background and two visible atlas copies");
+    };
+    let copy = replacement.shader.as_ref().unwrap();
+    assert_eq!(copy.uniforms["source"], [4., 0., 4., 3.]);
+    assert_eq!(clipped.transform.translation.to_array(), [8., 0.]);
+    assert_eq!(clipped.clip.quad_size, [2., 3.]);
+}

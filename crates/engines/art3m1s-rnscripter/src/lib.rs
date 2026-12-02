@@ -4,6 +4,7 @@
 
 mod choices;
 mod menu;
+mod screen_blits;
 
 pub use choices::{ChoiceArea, InteractiveFrame};
 pub use menu::{MenuRow, project_menu_frame, project_menu_frame_with_body};
@@ -168,6 +169,7 @@ fn project_scene<'a, A: FrameAssets>(
     if let (Some(path), Some(button)) = (&scene.button_atlas, scene.selected_button) {
         scope.button(path, button)?;
     }
+    scope.screen_blits(&scene.screen_blits, extent)?;
     Ok((scope, choice_areas))
 }
 

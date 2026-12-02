@@ -90,6 +90,8 @@ struct SpriteUniforms {
     emote_wipe: [f32; 4],
     sample_rect: [f32; 4],
     sprite_effect: [f32; 4],
+    copy_source: [f32; 4],
+    copy_destination: [f32; 4],
 }
 
 #[repr(C)]
@@ -3597,6 +3599,7 @@ impl MetalBackend {
                 | crate::shader::SPRITE_RESAMPLE_SHADER
                 | crate::shader::SPRITE_MONOCHROME_SHADER
                 | crate::shader::SPRITE_MOSAIC_SHADER
+                | crate::shader::SPRITE_PIXEL_COPY_SHADER
                 | crate::shader::SPRITE_RULE_REVEAL_SHADER,
             ) => ShaderKind::Sprite,
             Some(DXVK_STRAIGHT_ALPHA_INPUT) => ShaderKind::Unpremultiply,
@@ -4026,6 +4029,7 @@ fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {
                 [scalar("block_size", 1.0).round().max(1.0), 0.0, 0.0, 0.0]
             }
             crate::shader::SPRITE_MONOCHROME_SHADER => [0.0, 2.0, scalar("invert_input", 0.0), 0.0],
+            crate::shader::SPRITE_PIXEL_COPY_SHADER => [0.0, 3.0, 0.0, 0.0],
             crate::shader::SPRITE_RULE_REVEAL_SHADER => [
                 0.0,
                 1.0,
@@ -4035,6 +4039,16 @@ fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {
             _ => [0.0; 4],
         }
     });
+    let copy_rect = |name| {
+        command
+            .shader
+            .as_ref()
+            .filter(|effect| effect.name == crate::shader::SPRITE_PIXEL_COPY_SHADER)
+            .and_then(|effect| effect.uniforms.get(name))
+            .and_then(|values| <[f32; 4]>::try_from(values.as_slice()).ok())
+            .filter(|values| values.iter().all(|value| value.is_finite()))
+            .unwrap_or([0.0; 4])
+    };
     SpriteUniforms {
         opacity_flags: [
             command.opacity,
@@ -4064,6 +4078,8 @@ fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {
             .unwrap_or([0.0, 0.0, 1.0, 1.0]),
         sample_rect: crate::shader::sprite_sample_rect(command),
         sprite_effect,
+        copy_source: copy_rect("source"),
+        copy_destination: copy_rect("destination"),
         emote_wipe: material
             .map(|value| [value.wipe[0], value.wipe[1], value.wipe[2], 0.0])
             .unwrap_or([0.0; 4]),

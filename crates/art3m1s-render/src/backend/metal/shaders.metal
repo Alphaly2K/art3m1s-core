@@ -33,6 +33,8 @@ struct SpriteUniforms {
     float4 emote_wipe;
     float4 sample_rect;
     float4 sprite_effect; // mosaic block size, effect mode, parameter, soft rule
+    float4 copy_source;
+    float4 copy_destination;
 };
 
 struct EffectUniforms {
@@ -66,7 +68,20 @@ fragment float4 sprite_fragment(
     constant SpriteUniforms &uniforms [[buffer(0)]]) {
     float4 rect = uniforms.sample_rect;
     float4 color;
-    if (uniforms.sprite_effect.x > 0.0) {
+    if (uniforms.sprite_effect.y == 3.0) {
+        float4 destination = uniforms.copy_destination;
+        float4 area = uniforms.copy_source;
+        if (any(destination.zw == 0.0) || any(area.zw == 0.0)) {
+            discard_fragment();
+        }
+        float2 relative = floor(in.position.xy) - destination.xy;
+        float2 texel = area.xy + trunc(relative * area.zw / destination.zw);
+        float2 size = float2(source.get_width(), source.get_height());
+        if (any(texel < 0.0) || any(texel >= size)) {
+            return float4(0.0, 0.0, 0.0, 1.0);
+        }
+        return float4(source.read(uint2(texel)).rgb, 1.0);
+    } else if (uniforms.sprite_effect.x > 0.0) {
         uint2 size = uint2(source.get_width(), source.get_height());
         uint block = uint(min(uniforms.sprite_effect.x, float(max(size.x, size.y))));
         uint2 origin = texel_at_uv(in.uv, size) / block * block;

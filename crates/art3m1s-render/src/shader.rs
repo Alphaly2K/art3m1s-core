@@ -26,6 +26,11 @@ pub const SPRITE_MOSAIC_SHADER: &str = "sprite-mosaic";
 /// Set `invert_input` to 1 to invert source RGB before converting to monochrome.
 /// Available on Metal.
 pub const SPRITE_MONOCHROME_SHADER: &str = "sprite-monochrome";
+/// Copy atlas pixels using signed `[x, y, width, height]` source and destination
+/// rectangles in the `source` and `destination` uniforms. Scaled copies sample
+/// from the first source pixel rather than the center of the source footprint.
+/// Available on Metal.
+pub const SPRITE_PIXEL_COPY_SHADER: &str = "sprite-pixel-copy";
 /// Reveal a sprite with the red channel of `mask_texture`. `progress` is in
 /// `[0, 1]`. Set `soft` to 1 for gradual coverage or leave it at 0 for a cutoff.
 /// Available on Metal.
