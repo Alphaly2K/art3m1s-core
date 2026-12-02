@@ -404,48 +404,34 @@ impl SceneProjection {
         missing
     }
 
-    fn cache_layer_info_asset(
-        &mut self,
-        key: &str,
-        bytes: Option<&[u8]>,
-        final_attempt: bool,
-    ) -> bool {
-        let image = bytes.and_then(decode_texture);
-        let has_image = image.is_some();
-        let rgba_len = image.as_ref().map_or(0, |image| image.as_raw().len());
-        let fits = self.make_texture_room(rgba_len, [key]);
-        if has_image && fits {
-            let texture = image.and_then(|image| {
-                let (width, height) = image.dimensions();
-                let rgba = image.into_raw().into_boxed_slice();
-                let revision = self
-                    .texture_revision
-                    .checked_add(1)
-                    .filter(|id| *id < emote::EMOTE_TEXTURE_BASE)?;
-                self.texture_revision = revision;
-                self.texture_bytes += rgba.len();
-                Some(Arc::new(FrameTexture {
-                    revision,
-                    width,
-                    height,
-                    rgba,
-                }))
-            });
-            if let Some(texture) = texture {
-                let existing = self.textures.insert(key.to_owned(), Some(texture));
-                if let Some(Some(prev)) = existing {
-                    self.texture_bytes -= prev.rgba.len();
-                }
-                return true;
-            }
+    fn cache_layer_info_asset(&mut self, key: &str, bytes: &[u8]) -> bool {
+        let Some(image) = decode_texture(bytes) else {
+            return false;
+        };
+        if !self.make_texture_room(image.as_raw().len(), [key]) {
+            return false;
         }
-        if final_attempt && !has_image && fits {
-            let existing = self.textures.insert(key.to_owned(), None);
-            if let Some(Some(prev)) = existing {
-                self.texture_bytes -= prev.rgba.len();
-            }
+        let Some(revision) = self
+            .texture_revision
+            .checked_add(1)
+            .filter(|id| *id < emote::EMOTE_TEXTURE_BASE)
+        else {
+            return false;
+        };
+        let (width, height) = image.dimensions();
+        let rgba = image.into_raw().into_boxed_slice();
+        self.texture_revision = revision;
+        self.texture_bytes += rgba.len();
+        let texture = Arc::new(FrameTexture {
+            revision,
+            width,
+            height,
+            rgba,
+        });
+        if let Some(Some(previous)) = self.textures.insert(key.to_owned(), Some(texture)) {
+            self.texture_bytes -= previous.rgba.len();
         }
-        false
+        true
     }
 
     fn layer_info(&self, layer: &crate::compositor::Layer) -> HashMap<String, String> {
@@ -1073,16 +1059,8 @@ impl EngineCallbacks for SceneCallbacks {
         self.0.lock().unwrap().missing_layer_info_assets(id)
     }
 
-    fn cache_layer_info_asset(
-        &self,
-        key: &str,
-        bytes: Option<&[u8]>,
-        final_attempt: bool,
-    ) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .cache_layer_info_asset(key, bytes, final_attempt)
+    fn cache_layer_info_asset(&self, key: &str, bytes: &[u8]) -> bool {
+        self.0.lock().unwrap().cache_layer_info_asset(key, bytes)
     }
 
     fn debug(&self, _: i32, _: &str, _: bool) {}

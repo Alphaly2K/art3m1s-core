@@ -5036,6 +5036,9 @@ function build_and_query(e)
   assert(e:var('t.li.width') == '11', 'expected width=11, got ' .. tostring(e:var('t.li.width')))
   assert(e:var('t.li.height') == '7', 'expected height=7, got ' .. tostring(e:var('t.li.height')))
 
+  e:tag{'lyc', id='100.65', file='ui/delayed'}
+  e:tag{'var', name='t.delayed', system='get_layer_info', id='100.65'}
+
   -- Synchronous lydel must take effect immediately in the same calllua.
   e:tag{'lyc', id='100.99', width='20', height='10', color='FF000000'}
   e:tag{'var', name='t.tmp.visible', data='0'}
@@ -5067,17 +5070,25 @@ end
             None,
         )
         .unwrap();
+    let mut delayed_checks = 0;
     for _ in 0..8192 {
         match session.step().unwrap() {
             ScriptIoProgress::Event => {
                 assert!(
                     matches!(session.pending_event(), Some(Event::Caption { data }) if data == "done")
                 );
+                assert_eq!(delayed_checks, 2, "retry the missing asset when applying lyc");
                 return;
             }
             progress => assert_eq!(progress, ScriptIoProgress::Waiting),
         }
         for request in requests(&mut session) {
+            if request.metadata["key"] == "ui/delayed.png" && request.identity.service == IO_STAT {
+                delayed_checks += 1;
+                if delayed_checks == 2 {
+                    host.asset("ui/delayed.png", &png);
+                }
+            }
             session.submit_replies(&[host.complete(&request)]).unwrap();
         }
     }

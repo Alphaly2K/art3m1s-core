@@ -161,10 +161,12 @@ return {
                 if missing then
                     for _, entry in ipairs(missing) do
                         local data = read(entry[2])
-                        local cached = data ~= nil and h.cache_layer_info_asset(entry[1], data, false)
+                        local cached = data ~= nil and h.cache_layer_info_asset(entry[1], data)
                         if not cached then
                             local fallback = read(entry[3])
-                            h.cache_layer_info_asset(entry[1], fallback, true)
+                            if fallback ~= nil then
+                                h.cache_layer_info_asset(entry[1], fallback)
+                            end
                         end
                     end
                 end

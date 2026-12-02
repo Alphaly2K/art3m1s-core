@@ -2289,8 +2289,6 @@ impl Interpreter {
             // 场景脚本中的标签先经过 Artemis tag filter。filter 内通过 e:tag /
             // e:enqueueTag 生成的低层标签属于引擎直接调用，不能再次过滤，否则
             // tags.wait -> enqueueTag{"wait"} 会无限递归。
-            // filter 是 Lua 函数，可能调用 e:getScriptStack——先刷新栈镜像。
-            self.sync_script_state_to_engine();
             let filter_decision = self.dispatch_lua_tag_filter(instruction)?;
             if filter_decision == LuaTagFilterDecision::Pending {
                 return Ok(TagResult::HostIoPending);
@@ -2707,7 +2705,8 @@ impl Interpreter {
             }
         }
 
-        // 获取 engine 对象
+        // A filter may use e:getScriptStack() to locate the source instruction.
+        self.sync_script_state_to_engine();
         let engine: mlua::Value = self.lua.globals().get("__engine")?;
 
         if self.resumable_io {
@@ -4935,6 +4934,35 @@ mod tests {
             *emitted.lock().unwrap(),
             vec!["「中文台词」".to_string(), "$500 'literal'".to_string()]
         );
+    }
+
+    #[test]
+    fn bare_text_filter_observes_its_current_script_index() {
+        let mut interpreter = filtered_interpreter(
+            r#"
+                __engine:setTagFilter({
+                    caption = function(e)
+                        local stack = e:getScriptStack()
+                        caption_index = stack[#stack].index
+                        return 0
+                    end,
+                    print = function(e)
+                        local stack = e:getScriptStack()
+                        print_index = stack[#stack].index
+                        return 0
+                    end,
+                })
+            "#,
+            "*main\n[caption data=header]\nBare scenario text\n",
+        );
+        assert!(matches!(
+            interpreter.run().unwrap(),
+            ExecutionResult::Completed
+        ));
+        let globals = interpreter.lua().globals();
+        let caption: usize = globals.get("caption_index").unwrap();
+        let print: usize = globals.get("print_index").unwrap();
+        assert_eq!(print, caption + 1);
     }
 
     #[test]

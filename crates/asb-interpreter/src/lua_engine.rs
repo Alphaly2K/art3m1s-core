@@ -189,15 +189,8 @@ pub trait EngineCallbacks: Send + Sync {
         Vec::new()
     }
 
-    /// Cache texture bytes fetched during a resumable `get_layer_info` query.
-    /// Returns `true` when decoded/accepted; when `false` and `final_attempt`
-    /// is false, the caller may try the fallback candidate path.
-    fn cache_layer_info_asset(
-        &self,
-        _key: &str,
-        _bytes: Option<&[u8]>,
-        _final_attempt: bool,
-    ) -> bool {
+    /// Cache a texture fetched during a resumable `get_layer_info` query.
+    fn cache_layer_info_asset(&self, _key: &str, _bytes: &[u8]) -> bool {
         false
     }
 

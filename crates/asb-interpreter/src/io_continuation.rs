@@ -490,13 +490,12 @@ pub fn install(interpreter: &Interpreter) -> Result<()> {
     helpers.set(
         "cache_layer_info_asset",
         lua.create_function(
-            move |_, (key, data, final_attempt): (String, Option<mlua::String>, bool)| {
-                let bytes = data.as_ref().map(|value| value.as_bytes());
+            move |_, (key, data): (String, mlua::String)| {
                 Ok(layer_cache_context
                     .lock()
                     .unwrap()
                     .callbacks
-                    .cache_layer_info_asset(&key, bytes.as_deref(), final_attempt))
+                    .cache_layer_info_asset(&key, &data.as_bytes()))
             },
         )?,
     )?;

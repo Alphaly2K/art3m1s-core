@@ -80,13 +80,13 @@ impl LayerQueryState {
         self.pending_sync_events.clear();
     }
 
-    fn query_compositor(&self) -> QueryCompositor<'_> {
-        if self.pending_sync_events.is_empty() {
-            return QueryCompositor::Live(&self.scene);
+    fn query_compositor<'a>(scene: &'a Compositor, events: &[Event]) -> QueryCompositor<'a> {
+        if events.is_empty() {
+            return QueryCompositor::Live(scene);
         }
         let mut projected = Compositor::new();
-        projected.sync_query_scene_from(&self.scene);
-        for event in &self.pending_sync_events {
+        projected.sync_query_scene_from(scene);
+        for event in events {
             projected.apply_event(event);
         }
         QueryCompositor::Projected(Box::new(projected))
@@ -118,12 +118,24 @@ impl LayerQueryState {
         id: &str,
         mut dimensions: impl FnMut(&str) -> Option<(u32, u32)>,
     ) -> Option<HashMap<String, String>> {
-        let query = self.query_compositor();
+        let query = Self::query_compositor(&self.scene, &self.pending_sync_events);
         let compositor = query.as_ref();
-        let layer = compositor.scene().get(id)?.clone();
-        let now_ms = compositor.clock_ms();
-        drop(query);
-        let props = crate::compositor::build::resolved_props(&layer, now_ms);
+        let layer = compositor.scene().get(id)?;
+        Some(Self::layer_info(
+            layer,
+            compositor.clock_ms(),
+            &mut self.dimensions,
+            &mut dimensions,
+        ))
+    }
+
+    fn layer_info(
+        layer: &crate::compositor::Layer,
+        now_ms: u64,
+        cache: &mut HashMap<String, Option<(u32, u32)>>,
+        dimensions: &mut impl FnMut(&str) -> Option<(u32, u32)>,
+    ) -> HashMap<String, String> {
+        let props = crate::compositor::build::resolved_props(layer, now_ms);
         let needs_dimensions =
             props.clip_rect().is_none() && (props.width.is_none() || props.height.is_none());
         let texture_info = layer
@@ -131,34 +143,29 @@ impl LayerQueryState {
             .as_deref()
             .filter(|file| needs_dimensions && !file.is_empty())
             .and_then(|file| {
-                let size = self
-                    .dimensions
+                let size = cache
                     .entry(file.to_string())
                     .or_insert_with(|| dimensions(file));
                 size.map(|(width, height)| TextureInfo { width, height })
             });
-        Some(crate::compositor::query::layer_info_entry(
-            &layer,
-            now_ms,
-            texture_info,
-        ))
+        crate::compositor::query::layer_info_entry(layer, now_ms, texture_info)
     }
 
     pub fn all(
         &mut self,
         mut dimensions: impl FnMut(&str) -> Option<(u32, u32)>,
     ) -> Vec<(String, HashMap<String, String>)> {
-        let query = self.query_compositor();
-        let mut ids: Vec<_> = query
-            .as_ref()
-            .scene()
-            .all_layers()
-            .map(|layer| layer.id.clone())
-            .collect();
-        drop(query);
-        ids.sort();
-        ids.into_iter()
-            .filter_map(|id| self.get(&id, &mut dimensions).map(|info| (id, info)))
+        let query = Self::query_compositor(&self.scene, &self.pending_sync_events);
+        let compositor = query.as_ref();
+        let now_ms = compositor.clock_ms();
+        let mut layers: Vec<_> = compositor.scene().all_layers().collect();
+        layers.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        layers
+            .into_iter()
+            .map(|layer| {
+                let info = Self::layer_info(layer, now_ms, &mut self.dimensions, &mut dimensions);
+                (layer.id.clone(), info)
+            })
             .collect()
     }
 }
