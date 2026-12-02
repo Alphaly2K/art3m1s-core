@@ -861,16 +861,16 @@ impl Session {
     pub fn set_translation(&mut self, values: HashMap<String, String>) {
         self.translation.lock().unwrap().replace_cache(values);
         self.transparent_hit = None;
-        self.vm.refresh_text_translations();
         self.refresh_slot_labels();
+        self.vm.refresh_text_translations();
         self.dirty = true;
     }
 
     pub fn set_online_translation(&mut self, enabled: bool) {
         let changed = self.translation.lock().unwrap().set_enabled(enabled);
         if enabled && changed {
-            self.vm.refresh_text_translations();
             self.refresh_slot_labels();
+            self.vm.refresh_text_translations();
             self.dirty = true;
         }
     }
