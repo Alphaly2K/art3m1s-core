@@ -18,7 +18,7 @@
 - RNScripter 的 macOS Host 支持直接呈现到舞台尺寸的 BGRA IOSurface。原生像素检查通过首帧、暂停会话重绑、双会话交接和 RGBA 回读。公开试玩《泡沫》验证了标题菜单、悬停与键盘选择、从标题到首句对白的转场，以及右键菜单关闭后继续对白。标题和开场的 MIDI 背景音乐由 macOS Host 在后台合成，沿用现有音量、暂停恢复与循环。原生像素检查还验证了 Shift-JIS 脚本在页尾遇到配置标点时暂停，以及读档后继续显示剩余文字。 `_@` 和下划线加反斜杠可取消显式等待。旧存档沿用对应的脚本指令布局。
 - RNScripter 导入与 macOS 播放支持编号 `.utf` 和 `.utf.txt` 脚本。Metal 首帧验证覆盖带 BOM 的入口、同后缀分卷和入口优先级。
 - RNScripter 回想菜单会在已有页面应用新译文。macOS Metal 验证覆盖暂停时收到译文、恢复后更新旧对白，以及关闭翻译后保留当前页和焦点。 游戏字体缺少字形时，macOS Host 会查找系统字体。Metal 读回验证了使用拉丁字体的游戏可以显示不同的简体中文字形。
-- RNScripter 的普通选项和 `cselbtn` 会隐藏开头的脚本反引号。Metal 读回验证了两种选项，脚本仍可读取原始文本。
+- RNScripter 的普通选项和 `cselbtn` 会隐藏开头的脚本反引号。Metal 读回验证了两种选项，脚本仍可读取原始文本。 多行选项支持将分隔逗号放在下一行开头。macOS 验证了第二项可以显示并进入对应分支。
 - RNScripter 支持 `trap`、`r_trap` 和 `lr_trap`。macOS Metal 读回验证了鼠标左右键、Enter、Space 和 Esc 的跳转，以及按钮等待保留原输入、自动播放先退出、命中后目标标签的等待仍需要一次输入。`isskip` 返回当前的快进或自动播放状态。
 - RNScripter 支持 `linepage2` 的行末等待和翻页，以及 `yesnobox`、`okcancelbox` 的确认结果。macOS 原生验证覆盖横排和竖排、确认框鼠标与键盘操作、默认拒绝及 Esc 和右键取消。存档保留待处理的翻页和确认结果变量。
 - RNScripter 的 `bexec` 和 `checkkey` 接入具名按钮事件。macOS 验证覆盖中键、滚轮、键盘、悬停按钮编号、超时和快进。上一轮按钮等待结束后，迟到的键鼠释放不会推进下一轮等待。 普通按钮等待也支持脚本按需捕获 Page Up、Page Down 和鼠标中键。`getinsert` 和 `getzxc` 已通过 macOS Host 验证，返回脚本约定的值并保留 `checkkey` 事件名。 `useescspc` 区分 Escape、Space 和鼠标点击。`spclclk` 让 Space 激活当前悬停的按钮，macOS 验证覆盖触发时机及旧释放事件。 会话暂停会丢弃尚未执行的游戏输入。原生验证覆盖普通点击和按钮等待，以及暂停前已选定的脚本对话框结果。 `bsp`、`bdef` 和 `bclear` 已接入 macOS Host。Metal 读回检查了按钮的三种姿态、暂停时取消按下态、零号精灵的选中结果及清除按钮后的空白点击。 `transbtn` 和 `btrans` 按精灵帧及按钮图集的像素透明度命中。原生验证覆盖重叠按钮、图集偏移、清除后恢复矩形命中，以及鼠标静止时悬停状态保持稳定。
