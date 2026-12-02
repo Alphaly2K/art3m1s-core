@@ -27,4 +27,4 @@ After a tick, `arns_take_fullscreen_request` returns `1` for fullscreen, `0` for
 
 On a macOS host with Metal, run `python3 tools/host-smoke/rnscripter_pause.py PATH_TO_RNSCRIPTER_HOST_DYLIB` from the Core repository root to verify pause and resume through the session API. The check generates its own script.
 
-Use `tools/host-smoke/rnscripter_layers.py` and `tools/host-smoke/rnscripter_screenshot.py` with the same library argument to verify layer effects and scripted screenshot behavior on Metal.
+Use `tools/host-smoke/rnscripter_layers.py` and `tools/host-smoke/rnscripter_screenshot.py` with the same library argument to verify layer effects and scripted screenshot behavior on Metal. Use `tools/host-smoke/rnscripter_text_sprites.py` to check replacement of scripted text sprites and selection of the translated buttons.

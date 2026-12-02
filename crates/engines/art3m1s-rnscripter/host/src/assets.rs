@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use art3m1s_render::host::{FramePixels, FrameTexture};
 use art3m1s_render::{Extent2D, TextureId};
@@ -16,6 +16,8 @@ use rnscripter::{
     Background, DialogueGlyph, ImageSpec, ImageTransparency, Sprite, TextDirection, TextImageSpec,
     TextWindow, decode_image,
 };
+
+use crate::translation::Translation;
 
 const SYSTEM_FONT_PATHS: [&str; 4] = [
     "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
@@ -84,7 +86,7 @@ fn raster_path_key(path: &str) -> String {
         .to_lowercase()
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct TextKey {
     text: String,
     font: Option<String>,
@@ -136,6 +138,7 @@ impl TextKey {
 
 pub(crate) struct Assets {
     files: host_io::Assets,
+    translation: Arc<Mutex<Translation>>,
     next_texture: Cell<u64>,
     images: RefCell<HashMap<ImageKey, Option<Raster>>>,
     glyphs: RefCell<HashMap<GlyphKey, Option<(Raster, [i32; 2])>>>,
@@ -144,7 +147,7 @@ pub(crate) struct Assets {
 }
 
 impl Assets {
-    pub(crate) fn new(root: &Path) -> Result<Self, String> {
+    pub(crate) fn new(root: &Path, translation: Arc<Mutex<Translation>>) -> Result<Self, String> {
         let files = host_io::Assets::open(root).map_err(|error| error.to_string())?;
         let fallback = files
             .read("default.ttf")
@@ -155,6 +158,7 @@ impl Assets {
             .ok_or("no usable RNScripter font")?;
         Ok(Self {
             files,
+            translation,
             next_texture: Cell::new(1),
             images: RefCell::default(),
             glyphs: RefCell::default(),
@@ -429,27 +433,52 @@ impl Assets {
             .or_insert_with_key(|key| self.raster_glyph(key))
             .clone()
     }
-}
 
-impl FrameAssets for Assets {
-    fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
-        let key = match source {
+    pub(crate) fn image_for_sprite_query(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
+        self.get_image(source, false)
+    }
+
+    fn get_image(&self, source: ImageSource<'_>, translate_text: bool) -> Option<FrameTexture<'_>> {
+        match source {
             ImageSource::Raster(spec) => {
-                ImageKey::Raster(raster_path_key(spec.path), spec.transparency, spec.cells)
+                let key = ImageKey::Raster(raster_path_key(spec.path), spec.transparency, spec.cells);
+                self.cached_image(key, |_| self.decode(spec))
             }
-            ImageSource::Text(sprite) => ImageKey::Text(TextKey::new(sprite)?),
-        };
+            ImageSource::Text(sprite) => {
+                let key = TextKey::new(sprite)?;
+                if translate_text {
+                    let replacement = self.translation.lock().ok()?.lookup(&key.text);
+                    if let Some(text) = replacement.filter(|text| *text != key.text) {
+                        let translated = TextKey { text, ..key.clone() };
+                        if let Some(texture) = self.cached_text(translated) {
+                            return Some(texture);
+                        }
+                    }
+                }
+                self.cached_text(key)
+            }
+        }
+    }
+
+    fn cached_text(&self, key: TextKey) -> Option<FrameTexture<'static>> {
+        self.cached_image(ImageKey::Text(key), |key| {
+            let ImageKey::Text(key) = key else {
+                unreachable!()
+            };
+            self.raster_text(key)
+        })
+    }
+
+    fn cached_image(
+        &self,
+        key: ImageKey,
+        load: impl FnOnce(&ImageKey) -> Option<Raster>,
+    ) -> Option<FrameTexture<'static>> {
         let mut images = self.images.borrow_mut();
         if let Some(raster) = images.get(&key) {
             return raster.as_ref().map(Raster::texture);
         }
-        let raster = match source {
-            ImageSource::Raster(spec) => self.decode(spec),
-            ImageSource::Text(_) => match &key {
-                ImageKey::Text(key) => self.raster_text(key),
-                ImageKey::Raster(..) => unreachable!(),
-            },
-        };
+        let raster = load(&key);
         let cached_bytes: usize = images
             .values()
             .filter_map(Option::as_ref)
@@ -464,6 +493,12 @@ impl FrameAssets for Assets {
         let texture = raster.as_ref().map(Raster::texture);
         images.insert(key, raster);
         texture
+    }
+}
+
+impl FrameAssets for Assets {
+    fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
+        self.get_image(source, true)
     }
 
     fn glyph(

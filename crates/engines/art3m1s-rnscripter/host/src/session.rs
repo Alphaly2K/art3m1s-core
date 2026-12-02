@@ -88,7 +88,8 @@ pub(crate) struct Session {
 
 impl Session {
     pub fn open(root: &Path) -> Result<Self, String> {
-        let assets = Assets::new(root)?;
+        let translation = Arc::new(Mutex::new(Translation::default()));
+        let assets = Assets::new(root, Arc::clone(&translation))?;
         let files = std::fs::read_dir(root)
             .map_err(|error| error.to_string())?
             .map(|entry| entry.map(|entry| entry.file_name()))
@@ -103,7 +104,6 @@ impl Session {
         let program =
             Program::from_bytes_auto(&script, format).map_err(|error| error.to_string())?;
         let (width, height) = program.screen_size();
-        let translation = Arc::new(Mutex::new(Translation::default()));
         let lookup = Arc::clone(&translation);
         let mut vm = Vm::from_owned(program);
         vm.set_allow_unknown_commands(true);
@@ -604,7 +604,7 @@ impl Session {
             if !sprite.visible || scene.sprites_hidden {
                 continue;
             }
-            let Some((texture, width, cells)) = self.sprite_sheet(sprite) else {
+            let Some((texture, width, cells)) = self.sprite_sheet(sprite, true) else {
                 continue;
             };
             let origin = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
@@ -669,11 +669,16 @@ impl Session {
     }
 
     fn sprite_size(&self, sprite: &rnscripter::Sprite) -> Option<[u32; 2]> {
-        let (texture, width, _) = self.sprite_sheet(sprite)?;
+        // Script layout uses the original size. Mouse hit testing uses the displayed texture.
+        let (texture, width, _) = self.sprite_sheet(sprite, false)?;
         Some([width, texture.extent.height])
     }
 
-    fn sprite_sheet(&self, sprite: &rnscripter::Sprite) -> Option<(FrameTexture<'_>, u32, u32)> {
+    fn sprite_sheet(
+        &self,
+        sprite: &rnscripter::Sprite,
+        translate_text: bool,
+    ) -> Option<(FrameTexture<'_>, u32, u32)> {
         if sprite.layer_id().is_some() {
             return None;
         }
@@ -686,7 +691,11 @@ impl Session {
             let spec = ImageSpec::parse(&sprite.image, ImageTransparency::KeyTopLeft).ok()?;
             (ImageSource::Raster(spec), u32::from(spec.cells))
         };
-        let texture = self.assets.image(source)?;
+        let texture = if translate_text {
+            self.assets.image(source)?
+        } else {
+            self.assets.image_for_sprite_query(source)?
+        };
         let width = texture.extent.width.checked_div(cells)?;
         Some((texture, width, cells))
     }
@@ -850,6 +859,7 @@ impl Session {
 
     pub fn set_translation(&mut self, values: HashMap<String, String>) {
         self.translation.lock().unwrap().replace_cache(values);
+        self.transparent_hit = None;
         self.vm.refresh_text_translations();
         self.dirty = true;
     }
@@ -858,7 +868,7 @@ impl Session {
         let changed = self.translation.lock().unwrap().set_enabled(enabled);
         if enabled && changed {
             self.vm.refresh_text_translations();
-            self.dirty |= self.menu.is_some();
+            self.dirty = true;
         }
     }
 
