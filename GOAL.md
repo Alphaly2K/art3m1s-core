@@ -33,6 +33,7 @@
 - RNScripter 执行 `csp` 后移除普通精灵关联的按钮和专属动作。同槽位重新加载精灵时，旧按钮不会出现。VM 回归覆盖存档恢复、清除单槽和全部槽位，以及 `csp2` 保留普通精灵按钮。更新后的 macOS Host 通过暂停及输入回读。
 - RNScripter 支持在赋值和条件表达式中用 `mod` 取余，优先级与乘除相同。macOS Metal 回读验证了混合运算进入预期分支。
 - RNScripter 的 `gosub` 支持向 `getparam` 和 `getparam2` 传参。VM 回归验证了读取参数前存档并恢复。macOS Metal 回读覆盖整数引用、字符串和省略参数的默认值。
+- RNScripter 的 `if` 和 `notif` 按脚本编码比较字符串。macOS Metal 回读验证了 Shift-JIS 和 UTF-8 分别进入符合其编码顺序的分支。
 - RNScripter 的 `selectcolor` 已接入标准选项和 `cselbtn`，`selectvoice` 通过 Host 混合选项音效。Metal 读回验证了初始高亮、移出选项、鼠标和键盘切换、同名后续选项重置，以及自定义按钮的颜色和脚本跳转。VM 测试验证了读档不重播展开音。签名 macOS 调试包已更新，包内含 RNScripter 播放组件和许可证。
 - RNScripter 的 `mesbox`、`yesnobox` 和 `okcancelbox` 标题及正文共用每游戏翻译。macOS 原生验证了运行中启用在线翻译、界面等待时更新译文、空译文时显示原文以及确认框默认拒绝。
 - RNScripter 支持 `puttext` 在条件分支中显示字符串变量。原生 Metal 验证覆盖同一字符串内的点击与翻页等待，以及每段对话接收在线译文。VM 存档测试覆盖在两个等待点恢复后继续显示已经求值的字符串。`setwindow` 与 `setwindow3` 支持脚本变量提供窗口颜色。包内 Metal 回读确认变量与字面颜色的绘制结果及边界一致。`locate` 设置后续文字位置。包内 Metal 回读验证了已显示文字留在原处，替换译文改变长度后，后续文字仍按指定位置绘制。`texec2` 在脚本等待选择时保留当前对白，到下一行出现时才翻页。签名调试包的 Metal 回读覆盖对白保留、暂停恢复与点击后翻页。
