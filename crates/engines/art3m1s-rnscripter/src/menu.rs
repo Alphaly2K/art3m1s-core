@@ -2,7 +2,7 @@
 
 use art3m1s_render::Extent2D;
 use glam::{Affine2, Vec2};
-use rnscripter::{Input, MenuSelectColors, Scene, TextDirection};
+use rnscripter::{Input, MenuSelectColors, MenuWindowStyle, Scene, TextDirection};
 
 use super::choices::caption_window;
 use super::{ChoiceArea, FrameAssets, InteractiveFrame, Projection, Quad, color, project_scene};
@@ -13,13 +13,14 @@ pub struct MenuRow<'a> {
     pub enabled: bool,
 }
 
-/// Menu content and the script's optional label palette.
+/// Menu content and optional script styling.
 pub struct MenuView<'a> {
     pub title: &'a str,
     pub body: Option<&'a str>,
     pub rows: &'a [MenuRow<'a>],
     pub selected: Option<usize>,
     pub colors: Option<MenuSelectColors>,
+    pub window_style: Option<MenuWindowStyle>,
 }
 
 /// Overlay a menu on the scene. Enabled rows yield `Input::Choose` with their menu index.
@@ -70,12 +71,13 @@ pub fn project_menu_frame_with_body_at<'a>(
             rows,
             selected,
             colors: None,
+            window_style: None,
         },
         now_ms,
     )
 }
 
-/// Overlay a script menu with its label colors at the given script time.
+/// Overlay a styled menu at the given script time.
 pub fn project_menu_frame_at<'a>(
     scene: &Scene,
     extent: Extent2D,
@@ -84,24 +86,21 @@ pub fn project_menu_frame_at<'a>(
     now_ms: u64,
 ) -> Result<InteractiveFrame<'a>, String> {
     let (mut scope, _) = project_scene(scene, extent, assets, &[], None, now_ms)?;
-    let choice_areas = scope.menu(extent, view, scene.dialogue_font.as_deref());
+    let choice_areas = scope.menu(extent, view, scene);
     Ok(scope.finish(choice_areas))
 }
 
 impl<A: FrameAssets> Projection<'_, A> {
-    fn menu(
-        &mut self,
-        extent: Extent2D,
-        view: MenuView<'_>,
-        font: Option<&str>,
-    ) -> Vec<ChoiceArea> {
+    fn menu(&mut self, extent: Extent2D, view: MenuView<'_>, scene: &Scene) -> Vec<ChoiceArea> {
         let MenuView {
             title,
             body,
             rows,
             selected,
             colors,
+            window_style,
         } = view;
+        let font = scene.dialogue_font.as_deref();
         let colors = colors.unwrap_or(MenuSelectColors {
             selected: [255; 3],
             normal: [222, 229, 235],
@@ -129,7 +128,13 @@ impl<A: FrameAssets> Projection<'_, A> {
         let inner_width = panel_width - 2 * padding;
         let available_height = height - 2 * (height / 20 + padding);
         let reserved_lines = if body.is_some() { 3 } else { 0 };
-        let line_height = (available_height / lines.saturating_add(reserved_lines)).clamp(1, 36);
+        let row_limit = (available_height / lines.saturating_add(reserved_lines)).max(1);
+        let line_height = window_style.map_or(row_limit.min(36), |style| {
+            style.font_size[1]
+                .saturating_add(style.spacing[1])
+                .saturating_add(6)
+                .clamp(1, row_limit)
+        });
         let visible_lines = lines.min(available_height / line_height);
         let rows_height = visible_lines * line_height;
         let body_height = if body.is_some() {
@@ -142,7 +147,7 @@ impl<A: FrameAssets> Projection<'_, A> {
         let panel_y = (height - panel_height) / 2;
         self.menu_rect(
             [panel_x, panel_y, panel_width, panel_height],
-            color([22, 31, 40], 242),
+            color(window_style.map_or([22, 31, 40], |style| style.color), 242),
         );
 
         let x = panel_x + padding;
@@ -151,8 +156,9 @@ impl<A: FrameAssets> Projection<'_, A> {
             self.menu_caption(
                 title,
                 [x, y, inner_width, line_height],
-                font,
+                scene,
                 [240, 242, 244],
+                window_style,
             );
             y += line_height;
         }
@@ -172,7 +178,7 @@ impl<A: FrameAssets> Projection<'_, A> {
             } else {
                 colors.normal
             };
-            self.menu_caption(row.text, rect, font, text_color);
+            self.menu_caption(row.text, rect, scene, text_color, window_style);
             if row.enabled {
                 choice_areas.push(ChoiceArea {
                     rect,
@@ -191,16 +197,33 @@ impl<A: FrameAssets> Projection<'_, A> {
         ));
     }
 
-    fn menu_caption(&mut self, text: &str, rect: [i32; 4], font: Option<&str>, rgb: [u8; 3]) {
+    fn menu_caption(
+        &mut self,
+        text: &str,
+        rect: [i32; 4],
+        scene: &Scene,
+        rgb: [u8; 3],
+        style: Option<MenuWindowStyle>,
+    ) {
         let [x, y, width, height] = rect;
-        let size = (height - 4).clamp(1, 23);
+        let max_height = (height - 4).max(1);
+        let size = style.map_or([max_height.min(23); 2], |style| {
+            let [width, height] = style.font_size.map(|size| size.clamp(1, 256));
+            let fitted_height = height.min(max_height);
+            [(width * fitted_height / height).max(1), fitted_height]
+        });
         let inset = (width / 16).min(8);
-        let [x, y] = [x + inset, y + (height - size) / 2];
-        let mut window = caption_window([x, y], [size; 2]);
-        window.grid[0] = ((width - 2 * inset) / size).max(1);
+        let mut window = caption_window([x + inset, y + (height - size[1]) / 2], size);
+        if let Some(style) = style {
+            window.spacing = style.spacing;
+            window.bold = style.bold;
+            window.shadow = style.shadow;
+        }
+        let pitch = size[0].saturating_add(window.spacing[0]).max(1);
+        window.grid[0] = ((width - 2 * inset) / pitch).max(1);
         let text = text.lines().next().unwrap_or_default();
         let mut units = 0;
-        let max_units = window.grid[0] * 2;
+        let max_units = window.grid[0].saturating_mul(2);
         let end = text
             .char_indices()
             .find_map(|(offset, character)| {
@@ -216,11 +239,21 @@ impl<A: FrameAssets> Projection<'_, A> {
             &text[..end],
             &window,
             TextDirection::Horizontal,
-            font,
+            scene.dialogue_font.as_deref(),
             rgb,
             Some(rect),
         );
-        caption.draw.into_iter().for_each(|draw| self.push(draw));
+        let shadow_offset = Vec2::from_array(scene.text_shadow_offset.map(|axis| axis as f32));
+        let [r, g, b, _] = color([20, 17, 18], 255);
+        for draw in caption.draw {
+            if window.shadow {
+                let mut shadow = draw.clone();
+                shadow.transform.translation += shadow_offset;
+                shadow.color.multiply = [r, g, b];
+                self.push(shadow);
+            }
+            self.push(draw);
+        }
     }
 
     fn menu_body(&mut self, text: &str, rect: [i32; 4], font: Option<&str>) {
@@ -299,6 +332,7 @@ mod tests {
                     normal: [0, 255, 0],
                     unavailable: [0, 0, 255],
                 }),
+                window_style: None,
             },
             0,
         )
@@ -329,6 +363,41 @@ mod tests {
             .collect();
         assert_eq!(labels.len(), 13);
         assert_eq!(labels[1..4], [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
+    }
+
+    #[test]
+    fn taller_script_menu_extends_the_clickable_rows() {
+        let rows = ["History", "Resume"].map(|text| MenuRow {
+            text,
+            enabled: true,
+        });
+        let scene = Scene::default();
+        let extent = Extent2D::new(640, 480);
+        let default = project_menu_frame(&scene, extent, &LabelAssets, "", &rows, Some(0)).unwrap();
+        assert_eq!(default.choice_at(320, 290), None);
+
+        let styled = project_menu_frame_at(
+            &scene,
+            extent,
+            &LabelAssets,
+            MenuView {
+                title: "",
+                body: None,
+                rows: &rows,
+                selected: Some(0),
+                colors: None,
+                window_style: Some(MenuWindowStyle {
+                    font_size: [28, 36],
+                    spacing: [0, 14],
+                    bold: false,
+                    shadow: false,
+                    color: [0; 3],
+                }),
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(styled.choice_at(320, 290), Some(Input::Choose(1)));
     }
 
     #[test]

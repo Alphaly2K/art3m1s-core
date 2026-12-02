@@ -261,6 +261,7 @@ impl Session {
                     rows: &self.menu_rows(menu, &labels),
                     selected: Some(menu.selected()),
                     colors: self.vm.menu_select_colors(),
+                    window_style: self.vm.menu_window_style(),
                 },
                 self.now,
             )?
