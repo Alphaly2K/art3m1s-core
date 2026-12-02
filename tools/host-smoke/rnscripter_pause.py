@@ -74,6 +74,37 @@ def verify_pause(library):
         finally:
             close(game)
 
+    with TemporaryDirectory(prefix="rnscripter-window-effect-") as directory:
+        (Path(directory) / "0.txt").write_text(
+            "*define\nwindoweffect 10,1000\ngame\n*start\n"
+            "setwindow 10,35,20,3,22,22,0,0,0,0,0,#303030,0,20,399,169\n"
+            "bg #304050,1\nwait 100\ntexton\nclick\ntextoff\n"
+            "bg #406080,10,1000\nclick\nend\n",
+            encoding="ascii",
+        )
+        game = open_game(os.fsencode(directory))
+        assert game, "could not start RNScripter Host"
+        try:
+            assert tick(game, 0) == 1
+            background = frame(game)
+            assert tick(game, 100) == 1
+            assert tick(game, 1000) == 1
+            window = frame(game)
+            assert window != background
+            click(game, 40, 40)
+            assert tick(game, 0) == 1 and frame(game) == window
+            assert tick(game, 250) == 1
+            closing = frame(game)
+            assert closing != window and closing != background
+            pause(game, True)
+            assert tick(game, 1000) == 0 and frame(game) == closing
+            pause(game, False)
+            assert tick(game, 750) == 1
+            assert frame(game) == background, "the next transition started with the closing window"
+            assert tick(game, 1000) == 1 and frame(game)[:4].hex() == "406080ff"
+        finally:
+            close(game)
+
     with TemporaryDirectory(prefix="rnscripter-button-key-") as directory:
         (Path(directory) / "0.txt").write_text(
             "*define\ngame\n*start\nbg #102030,1\nmov %0,99\nbtnwait2 %0\n"

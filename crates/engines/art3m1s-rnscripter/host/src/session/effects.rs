@@ -91,7 +91,13 @@ impl VisualEffects {
                 Some(Effect::Transition { kind, .. }) if *kind != 17
             )
         {
-            gpu.begin_frame(FrameTarget::Main)?;
+            // The main frame may still show a blend from the previous effect.
+            let source = if self.active.is_some() {
+                self.target.map(|target| FrameTarget::Offscreen(target.id))
+            } else {
+                None
+            };
+            gpu.begin_frame(source.unwrap_or(FrameTarget::Main))?;
             let capture = gpu.capture_frame("rnscripter-transition-from", extent);
             gpu.end_frame();
             if let FrameCapture::Texture(texture, _, origin) = capture {
@@ -172,7 +178,7 @@ impl VisualEffects {
             self.target = Some(target);
             target
         };
-        if scene_changed && !matches!(active.effect, Effect::Transition { kind: 16, .. }) {
+        if scene_changed {
             draw_scene(
                 gpu,
                 textures,
