@@ -278,6 +278,8 @@ impl Session {
                 MenuView {
                     title: translated_title.as_deref().unwrap_or(title),
                     body: translated_body.as_deref().or(body),
+                    body_color: matches!(self.menu_content, MenuContent::History(_))
+                        .then(|| self.vm.lookback_color()),
                     rows: &self.menu_rows(menu, &labels),
                     selected: Some(menu.selected()),
                     colors: self.vm.menu_select_colors(),

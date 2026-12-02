@@ -17,6 +17,7 @@ pub struct MenuRow<'a> {
 pub struct MenuView<'a> {
     pub title: &'a str,
     pub body: Option<&'a str>,
+    pub body_color: Option<[u8; 3]>,
     pub rows: &'a [MenuRow<'a>],
     pub selected: Option<usize>,
     pub colors: Option<MenuSelectColors>,
@@ -68,6 +69,7 @@ pub fn project_menu_frame_with_body_at<'a>(
         MenuView {
             title,
             body,
+            body_color: None,
             rows,
             selected,
             colors: None,
@@ -95,6 +97,7 @@ impl<A: FrameAssets> Projection<'_, A> {
         let MenuView {
             title,
             body,
+            body_color,
             rows,
             selected,
             colors,
@@ -163,7 +166,12 @@ impl<A: FrameAssets> Projection<'_, A> {
             y += line_height;
         }
         if let Some(text) = body.filter(|_| body_height > 0) {
-            self.menu_body(text, [x, y, inner_width, body_height], font);
+            self.menu_body(
+                text,
+                [x, y, inner_width, body_height],
+                font,
+                body_color.unwrap_or([222, 229, 235]),
+            );
             y += body_height;
         }
         let visible_rows = visible_lines.saturating_sub(i32::from(has_title)) as usize;
@@ -256,7 +264,7 @@ impl<A: FrameAssets> Projection<'_, A> {
         }
     }
 
-    fn menu_body(&mut self, text: &str, rect: [i32; 4], font: Option<&str>) {
+    fn menu_body(&mut self, text: &str, rect: [i32; 4], font: Option<&str>, color: [u8; 3]) {
         let [x, y, width, height] = rect;
         let size = height.clamp(1, 16);
         let inset = (width / 16).min(8);
@@ -268,7 +276,7 @@ impl<A: FrameAssets> Projection<'_, A> {
             &window,
             TextDirection::Horizontal,
             font,
-            [222, 229, 235],
+            color,
             Some(rect),
         );
         caption.draw.into_iter().for_each(|draw| self.push(draw));
@@ -325,6 +333,7 @@ mod tests {
             MenuView {
                 title: "A",
                 body: None,
+                body_color: None,
                 rows: &rows,
                 selected: Some(2),
                 colors: Some(MenuSelectColors {
@@ -383,6 +392,7 @@ mod tests {
             MenuView {
                 title: "",
                 body: None,
+                body_color: None,
                 rows: &rows,
                 selected: Some(0),
                 colors: None,
