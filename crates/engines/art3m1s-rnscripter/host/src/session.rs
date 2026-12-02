@@ -171,7 +171,7 @@ impl Session {
         let directory = directory
             .canonicalize()
             .map_err(|error| error.to_string())?;
-        let mut saves = Saves::new(directory);
+        let mut saves = Saves::new(directory, &self.vm);
         for result in [
             saves.restore_globals(&mut self.vm),
             saves.restore_label_log(&mut self.vm),
