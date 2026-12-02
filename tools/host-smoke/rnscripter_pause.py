@@ -27,6 +27,7 @@ def verify_pause(library):
     key = bind("key", None, handle, unsigned)
     key_event = bind("key_event", None, handle, unsigned, ffi.c_bool)
     move = bind("pointer_move", None, handle, integer, integer)
+    wheel = bind("wheel", None, handle, ffi.c_bool)
     read = bind("read_rgba", integer, handle, ffi.c_void_p, ffi.c_size_t)
     set_translation = bind("set_translation", integer, handle, ffi.c_char_p)
     pixels = (ffi.c_ubyte * (640 * 480 * 4))()
@@ -106,7 +107,8 @@ def verify_pause(library):
             "cselbtn 0,17,20,60\ncselbtn 1,23,20,120\nselectbtnwait %0\n"
             "if %0=17 cselgoto 0\nif %0=23 cselgoto 1\ngoto *wrong\n"
             "*first\nbg #224466,1\ngoto *next\n*second\nbg #446688,1\n"
-            "*next\ngetcursor\nbtnwait2 %1\nif %1=-40 bg #6688aa,1\nclick\nend\n"
+            "*next\ngetcursor\nbtnwait2 %1\nif %1=-40 bg #6688aa,1\n"
+            "usewheel\nbtnwait2 %2\nif %2=-2 bg #88aacc,1\nclick\nend\n"
             "*wrong\nbg #a01010,1\nclick\nend\n",
             encoding="ascii",
         )
@@ -142,10 +144,15 @@ def verify_pause(library):
             pause(game, False)
             key_event(game, 13, False)
             assert tick(game, 0) == 0 and highlighted(60)
-            send_key(13)
+            key_event(game, 13, True)
+            wheel(game, True)
+            assert tick(game, 0) == 0 and highlighted(60), "uncaptured wheel changed focus"
+            key_event(game, 13, False)
             assert tick(game, 0) == 1 and frame(game)[:4].hex() == "224466ff"
             send_key(38)
             assert tick(game, 0) == 1 and frame(game)[:4].hex() == "6688aaff"
+            wheel(game, True)
+            assert tick(game, 0) == 1 and frame(game)[:4].hex() == "88aaccff"
         finally:
             close(game)
 

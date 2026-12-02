@@ -932,7 +932,7 @@ impl Session {
         }
         if self.menu.is_some() {
             self.move_menu_selection(up);
-        } else if !self.stop_auto_mode() && self.wait == Wait::Button {
+        } else if !self.stop_auto_mode() && self.vm.captures_wheel() {
             self.input.get_or_insert(Input::Wheel { up });
         }
     }
