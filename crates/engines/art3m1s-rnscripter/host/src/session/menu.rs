@@ -71,13 +71,37 @@ impl Session {
         self.play_menu_sound(MenuSound::Open);
     }
 
-    fn show_slots(&mut self, saving: bool, page: usize) {
-        let menu = MenuModal::slots(saving, self.vm.save_menu(), page, |slot| {
+    fn slots_menu(&self, saving: bool, page: usize) -> MenuModal {
+        let mut settings = self.vm.save_menu().clone();
+        if let Some(names) = &mut settings.names {
+            let mut translation = self.translation.lock().unwrap();
+            for index in [usize::from(!saving), 2] {
+                if let Some(text) = translation.lookup(&names[index]) {
+                    names[index] = text;
+                }
+            }
+        }
+        MenuModal::slots(saving, &settings, page, |slot| {
             self.saves
                 .as_ref()
                 .is_some_and(|saves| saves.has_slot(slot))
-        });
-        self.show_menu(menu);
+        })
+    }
+
+    fn show_slots(&mut self, saving: bool, page: usize) {
+        self.show_menu(self.slots_menu(saving, page));
+        self.menu_content = MenuContent::SaveSlots { saving, page };
+    }
+
+    pub(super) fn refresh_slot_labels(&mut self) {
+        if let MenuContent::SaveSlots { saving, page } = self.menu_content
+            && let Some(menu) = &self.menu
+            && self.vm.save_menu().names.is_some()
+        {
+            let mut updated = self.slots_menu(saving, page);
+            updated.select(menu.selected());
+            self.menu = Some(updated);
+        }
     }
 
     pub(super) fn handle_menu_request(&mut self, request: SystemRequest) {

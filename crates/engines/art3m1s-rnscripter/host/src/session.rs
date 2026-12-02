@@ -48,6 +48,7 @@ enum Wait {
 enum MenuContent {
     Standard,
     ScriptPrompt,
+    SaveSlots { saving: bool, page: usize },
     History(usize),
 }
 
@@ -861,6 +862,7 @@ impl Session {
         self.translation.lock().unwrap().replace_cache(values);
         self.transparent_hit = None;
         self.vm.refresh_text_translations();
+        self.refresh_slot_labels();
         self.dirty = true;
     }
 
@@ -868,6 +870,7 @@ impl Session {
         let changed = self.translation.lock().unwrap().set_enabled(enabled);
         if enabled && changed {
             self.vm.refresh_text_translations();
+            self.refresh_slot_labels();
             self.dirty = true;
         }
     }
