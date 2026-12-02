@@ -1,0 +1,334 @@
+diff --git a/crates/ethornell-app/src/frame_presenter.rs b/crates/ethornell-app/src/frame_presenter.rs
+index 8823e2f..eb3bb71 100644
+--- a/crates/ethornell-app/src/frame_presenter.rs
++++ b/crates/ethornell-app/src/frame_presenter.rs
+@@ -119,58 +119,8 @@ fn prepare_scene_frame(
+     textures: &mut BTreeMap<String, CachedGraphTexture>,
+     frame_counter: u64,
+ ) -> Result<Vec<RenderCommand>> {
+-    // Validate source budgets before changing caches or submitting any work.
+-    // Renderer owns backend/device-specific texture-size checks.
+-    check_frame_budget(
+-        api.graph_layers.len().saturating_add(api.text_nodes.len()),
+-        0,
+-        0,
+-    )?;
+-    api.materialize_active_draw_images();
+-    let mut items = api.graph_output_draw_items();
+-    items.extend(api.native_control_draw_items());
+-    for item in &items {
+-        if !api.graph_images.contains_key(&item.key) {
+-            api.ensure_graph_image_materialized(&item.key);
+-        }
+-    }
+-    let used = items
+-        .iter()
+-        .map(|i| i.key.as_str())
+-        .collect::<BTreeSet<_>>();
+-    let mut texture_bytes = 0usize;
+-    for key in &used {
+-        if let Some(image) = api.graph_images.get(*key) {
+-            texture_bytes = texture_bytes.saturating_add(image_bytes(image)?);
+-        }
+-    }
+-    let mut text_bytes = 0usize;
+-    let mut command_count = items.len().saturating_add(1);
+-    for node in api
+-        .text_nodes
+-        .values()
+-        .filter(|node| api.should_draw_text_node(node))
+-    {
+-        validate_text(&node.text, node.size)?;
+-        if node.style_spans.len() > MAX_FRAME_ITEMS || node.ruby_spans.len() > MAX_FRAME_ITEMS {
+-            return Err(EthornellError::Other(
+-                "frame text span budget exceeded".into(),
+-            ));
+-        }
+-        text_bytes = text_bytes.saturating_add(node.text.len());
+-        command_count = command_count
+-            .saturating_add(2)
+-            .saturating_add(node.ruby_spans.len().saturating_mul(2));
+-        for ruby in &node.ruby_spans {
+-            text_bytes = text_bytes.saturating_add(ruby.reading.len());
+-            if ruby.reading.len() > 256 * 1024 {
+-                return Err(EthornellError::Other(
+-                    "frame ruby text budget exceeded".into(),
+-                ));
+-            }
+-        }
+-    }
+-    check_frame_budget(command_count, texture_bytes, text_bytes.saturating_mul(2))?;
++    let items = prepare_scene_items(api)?;
++    let used = items.iter().map(|item| item.key.as_str()).collect::<BTreeSet<_>>();
+     // Console backends have finite texture slots that can fill before the
+     // byte budget is reached. Free unused slots before uploading this scene.
+     // The desktop grace window avoids reuploading sprites that flicker.
+@@ -242,6 +192,102 @@ fn prepare_scene_frame(
+     compose_commands(api, items, textures)
+ }
+ 
++fn prepare_scene_items(api: &mut RuntimeTraceApi) -> Result<Vec<RuntimeGraphDrawItem>> {
++    // Validate source budgets before changing caches or submitting any work.
++    // Renderer owns backend/device-specific texture-size checks.
++    check_frame_budget(
++        api.graph_layers.len().saturating_add(api.text_nodes.len()),
++        0,
++        0,
++    )?;
++    api.materialize_active_draw_images();
++    let mut items = api.graph_output_draw_items();
++    items.extend(api.native_control_draw_items());
++    for item in &items {
++        if !api.graph_images.contains_key(&item.key) {
++            api.ensure_graph_image_materialized(&item.key);
++        }
++    }
++    let mut texture_bytes = 0usize;
++    for key in items.iter().map(|item| &item.key).collect::<BTreeSet<_>>() {
++        if let Some(image) = api.graph_images.get(key) {
++            texture_bytes = texture_bytes.saturating_add(image_bytes(image)?);
++        }
++    }
++    let mut text_bytes = 0usize;
++    let mut command_count = items.len().saturating_add(1);
++    for node in api
++        .text_nodes
++        .values()
++        .filter(|node| api.should_draw_text_node(node))
++    {
++        validate_text(&node.text, node.size)?;
++        if node.style_spans.len() > MAX_FRAME_ITEMS || node.ruby_spans.len() > MAX_FRAME_ITEMS {
++            return Err(EthornellError::Other(
++                "frame text span budget exceeded".into(),
++            ));
++        }
++        text_bytes = text_bytes.saturating_add(node.text.len());
++        command_count = command_count
++            .saturating_add(2)
++            .saturating_add(node.ruby_spans.len().saturating_mul(2));
++        for ruby in &node.ruby_spans {
++            text_bytes = text_bytes.saturating_add(ruby.reading.len());
++            if ruby.reading.len() > 256 * 1024 {
++                return Err(EthornellError::Other(
++                    "frame ruby text budget exceeded".into(),
++                ));
++            }
++        }
++    }
++    check_frame_budget(command_count, texture_bytes, text_bytes.saturating_mul(2))?;
++    Ok(items)
++}
++
++#[cfg(feature = "host-driven")]
++pub(super) fn external_frame<'a>(
++    api: &'a mut RuntimeTraceApi,
++    schedule: &mut presentation::FrameSchedule,
++) -> Result<Option<host_runtime::HostFrame<'a>>> {
++    let plan = schedule.plan(api);
++    if !plan.present {
++        return Ok(None);
++    }
++    let items = if plan.movie_active {
++        api.directshow_movie_draw_item().into_iter().collect()
++    } else {
++        prepare_scene_items(api)?
++    };
++    let mut handles = BTreeMap::new();
++    let mut textures = Vec::new();
++    for item in &items {
++        if handles.contains_key(&item.key) { continue; }
++        let Some(image) = api.graph_images.get(&item.key) else { continue; };
++        check_frame_budget(1, image_bytes(image)?, 0)?;
++        let id = textures.len() as u64 + 1;
++        textures.push(host_runtime::HostTexture {
++            id, key: item.key.clone(), revision: api.graph_image_revision(&item.key), image,
++        });
++        handles.insert(item.key.clone(), CachedGraphTexture {
++            handle: TextureHandle { id, width: image.width, height: image.height },
++            revision: 0, last_used_frame: 0, bytes: 0,
++        });
++    }
++    let commands = if plan.movie_active {
++        let mut commands = clear_frame();
++        for item in &items {
++            if let Some(cached) = handles.get(&item.key) {
++                commands.push(texture_command(item, &cached.handle, graph_render_z(item.z)));
++            }
++        }
++        commands
++    } else {
++        compose_commands(api, items, &handles)?
++    };
++    schedule.commit(plan);
++    Ok(Some(host_runtime::HostFrame { commands, textures, width: api.screen_width.max(1) as u32, height: api.screen_height.max(1) as u32 }))
++}
++
+ fn compose_commands(
+     api: &RuntimeTraceApi,
+     items: Vec<crate::graph::RuntimeGraphDrawItem>,
+diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src/host_runtime.rs
+index 8d5b12f..c1ac841 100644
+--- a/crates/ethornell-app/src/host_runtime.rs
++++ b/crates/ethornell-app/src/host_runtime.rs
+@@ -209,11 +209,29 @@ impl HostServices {
+     }
+ }
+ 
++#[cfg(feature = "host-driven")]
++pub struct HostTexture<'a> {
++    pub id: u64,
++    pub key: String,
++    pub revision: u64,
++    pub image: &'a DecodedImage,
++}
++
++#[cfg(feature = "host-driven")]
++pub struct HostFrame<'a> {
++    pub width: u32,
++    pub height: u32,
++    pub commands: Vec<RenderCommand>,
++    pub textures: Vec<HostTexture<'a>>,
++}
++
+ pub struct HostRuntime {
+     runtime: RuntimeEngine,
+     policy: file_policy::FilePolicy,
+     _writer_lock: file_policy::WriterLock,
+     renderer: Option<Renderer<'static>>,
++    #[cfg(feature = "host-driven")]
++    external: Option<presentation::FrameSchedule>,
+     textures: BTreeMap<String, CachedGraphTexture>,
+     presenter: frame_presenter::GpuPresenter,
+     font: FontArc,
+@@ -346,6 +364,8 @@ impl HostRuntime {
+             policy,
+             _writer_lock: writer_lock,
+             renderer: None,
++            #[cfg(feature = "host-driven")]
++            external: None,
+             textures: BTreeMap::new(),
+             presenter: frame_presenter::GpuPresenter::default(),
+             font,
+@@ -372,6 +392,52 @@ impl HostRuntime {
+         let fallback = self.font_fallback.clone();
+         file_policy::scope(&policy, || snapshot::with_font_fallback(&font, &fallback, || f(self)))
+     }
++    fn has_output(&self) -> bool {
++        #[cfg(feature = "host-driven")]
++        if self.external.is_some() {
++            return true;
++        }
++        self.renderer.is_some()
++    }
++
++    #[cfg(feature = "host-driven")]
++    pub fn create_external(config: HostConfig) -> Result<Self> {
++        let mut runtime = Self::create(config)?;
++        runtime.external = Some(presentation::FrameSchedule::default());
++        let (width, height) = runtime.stage_size();
++        runtime.resize_surface(width, height)?;
++        Ok(runtime)
++    }
++
++    #[cfg(feature = "host-driven")]
++    pub fn stage_size(&self) -> (u32, u32) {
++        (self.runtime.api.screen_width.max(1) as u32, self.runtime.api.screen_height.max(1) as u32)
++    }
++
++    #[cfg(feature = "host-driven")]
++    pub fn take_frame(&mut self) -> Result<Option<HostFrame<'_>>> {
++        if self.closed || self.paused != 0 {
++            return Ok(None);
++        }
++        let Some(schedule) = self.external.as_mut() else { return Ok(None); };
++        let font = &self.font;
++        let fallback = &self.font_fallback;
++        let api = &mut self.runtime.api;
++        api.window_surface_width = api.screen_width;
++        api.window_surface_height = api.screen_height;
++        file_policy::scope(&self.policy, || {
++            snapshot::with_font_fallback(font, fallback, || frame_presenter::external_frame(api, schedule))
++        })
++    }
++
++    #[cfg(feature = "host-driven")]
++    pub fn is_closed(&self) -> bool { self.closed }
++
++    #[cfg(feature = "host-driven")]
++    pub fn text_rasterizer(&self) -> ethornell_render::TextRasterizer {
++        ethornell_render::TextRasterizer::new(self.font.clone(), self.font_fallback.clone())
++    }
++
+     fn sync_audio(&mut self) -> Result<()> {
+         let output_ready = match self.audio.as_mut() {
+             Some(audio) => audio.output_ready()?,
+@@ -379,7 +445,7 @@ impl HostRuntime {
+         };
+         let suspended = !output_ready
+             || self.paused != 0
+-            || self.renderer.is_none()
++            || !self.has_output()
+             || !self.runtime.api.host.pending.is_empty()
+             || self.closed;
+         if suspended != self.audio_suspended {
+@@ -639,10 +705,15 @@ impl HostRuntime {
+         if self.closed || self.paused != 0 || !self.runtime.api.host.pending.is_empty() {
+             return Ok(());
+         }
+-        let Some(renderer) = self.renderer.as_ref() else {
++        let point = if let Some(renderer) = self.renderer.as_ref() {
++            renderer.surface_to_game_point(x, y)
++        } else if self.has_output() {
++            let width = self.runtime.api.screen_width as f32;
++            let height = self.runtime.api.screen_height as f32;
++            ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then_some((x, y))
++        } else {
+             return Ok(());
+         };
+-        let point = renderer.surface_to_game_point(x, y);
+         if kind == 3 && point.is_none() {
+             // CANCEL, not a normal UP at the previous in-content coordinate:
+             // an outside release must never activate a deferred button click.
+@@ -844,7 +915,9 @@ impl HostRuntime {
+             self.request_close()?;
+         }
+         let Some(renderer) = self.renderer.as_mut() else {
+-            return Ok(());
++            self.runtime.api.presentation_state = self.runtime.api.clock_base_ms
++                .wrapping_add(self.runtime.api.engine_time_ms as u32) as i32;
++            return self.sync_audio();
+         };
+         renderer.check_gpu()?;
+         renderer.set_virtual_size(
+diff --git a/crates/ethornell-render/src/lib.rs b/crates/ethornell-render/src/lib.rs
+index 7c33be0..09df3f5 100644
+--- a/crates/ethornell-render/src/lib.rs
++++ b/crates/ethornell-render/src/lib.rs
+@@ -20,3 +20,27 @@ pub use wgpu_renderer::Renderer;
+ mod native_gpu;
+ #[cfg(any(feature = "native-gpu", target_os = "vita", target_os = "horizon"))]
+ pub use native_gpu::{NativeDraw, NativeGpu, NativeVertex, Renderer};
++
++/// Rasterizes display text for an external presenter using the session fonts.
++pub struct TextRasterizer {
++    font: ab_glyph::FontArc,
++    fallback: FontFallback,
++}
++
++impl TextRasterizer {
++    pub fn new(font: ab_glyph::FontArc, fallback: FontFallback) -> Self {
++        Self { font, fallback }
++    }
++
++    pub fn rasterize(&self, command: &RenderCommand) -> ethornell_core::Result<Option<ethornell_image::DecodedImage>> {
++        let RenderCommand::DrawText { text, size, line_height, color, styles, glow, .. } = command else {
++            return Ok(None);
++        };
++        self.fallback.require_coverage(&self.font, text)?;
++        let image = shared::rasterize_text_with_cache(&self.font, &self.fallback, text, *size, *line_height, *color, styles, None);
++        Ok(Some(match glow {
++            Some(glow) => shared::apply_text_glow(&image, *glow),
++            None => image,
++        }))
++    }
++}
