@@ -592,7 +592,7 @@ impl Session {
             return;
         }
         match button {
-            1 => self.click(x, y),
+            1 => self.handle_left_click(x, y, pressed),
             2 => self.secondary_click(),
             3 if !self.stop_auto_mode() => {
                 self.input.get_or_insert(Input::MiddleClick);
@@ -602,6 +602,10 @@ impl Session {
     }
 
     pub fn click(&mut self, x: i32, y: i32) {
+        self.handle_left_click(x, y, false);
+    }
+
+    fn handle_left_click(&mut self, x: i32, y: i32, pressed: bool) {
         if self.paused {
             return;
         }
@@ -621,6 +625,7 @@ impl Session {
         }
         let input = match self.wait {
             Wait::Choice(_) => self.choice_at(x, y),
+            Wait::Button if pressed => Some(Input::ButtonDown(self.button_at(x, y))),
             Wait::Button => Some(
                 self.button_at(x, y)
                     .map_or(Input::Button(0), Input::ButtonHit),
@@ -847,6 +852,12 @@ impl Session {
                         _ => self.vm.button_activates_on_press(),
                     };
                     if on_press {
+                        let input = match (key, input) {
+                            (13, Input::ButtonKey(ButtonKey::Enter)) => Input::EnterDown,
+                            (13, Input::ButtonHit(id)) => Input::ButtonDown(Some(id)),
+                            (13, Input::Button(0)) => Input::ButtonDown(None),
+                            (_, input) => input,
+                        };
                         self.input.get_or_insert(input);
                     } else {
                         self.key_release_pending.insert(key);
