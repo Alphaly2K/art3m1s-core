@@ -9,7 +9,8 @@ use art3m1s_render::backend::metal::MetalBackend;
 use art3m1s_render::host::{FramePixels, FrameTexture, FrameTextures};
 use art3m1s_render::{Extent2D, FrameTarget, GpuBackend, NativeSurface, NativeSurfaceKind};
 use art3m1s_rnscripter::{
-    ChoiceArea, FrameAssets, ImageSource, project_interactive_frame, project_menu_frame_with_body,
+    ChoiceArea, FrameAssets, ImageSource, SceneEffect, project_interactive_frame_at,
+    project_menu_frame_with_body_at,
 };
 use rnscripter::{
     Background, Button, ButtonKey, ImageSpec, ImageTransparency, Input, Program, Scene,
@@ -75,6 +76,7 @@ pub(crate) struct Session {
     selected_choice: Option<usize>,
     choices: Vec<ChoiceArea>,
     rendered: Option<Scene>,
+    next_effect_update: Option<u64>,
     dirty: bool,
 }
 
@@ -131,6 +133,7 @@ impl Session {
             selected_choice: None,
             choices: Vec::new(),
             rendered: None,
+            next_effect_update: None,
             dirty: true,
         })
     }
@@ -211,8 +214,10 @@ impl Session {
             Wait::Timer(until_ms) => TimedEffect::from_scene(scene, until_ms, self.now),
             _ => None,
         };
-        let scene_changed =
-            self.dirty || self.rendered.as_ref() != Some(scene) || self.effects.active != effect;
+        let scene_changed = self.dirty
+            || self.rendered.as_ref() != Some(scene)
+            || self.effects.active != effect
+            || self.next_effect_update.is_some_and(|at| self.now >= at);
         if !scene_changed && effect.is_none() {
             return Ok(0);
         }
@@ -235,7 +240,7 @@ impl Session {
                 (None, None)
             };
             let labels = self.translate_right_menu_labels(menu);
-            project_menu_frame_with_body(
+            project_menu_frame_with_body_at(
                 display,
                 self.extent,
                 &self.assets,
@@ -243,14 +248,16 @@ impl Session {
                 translated_body.as_deref().or(body),
                 &self.menu_rows(menu, &labels),
                 Some(menu.selected()),
+                self.now,
             )?
         } else {
-            project_interactive_frame(
+            project_interactive_frame_at(
                 display,
                 self.extent,
                 &self.assets,
                 options,
                 self.vm.choice_hover(),
+                self.now,
             )?
         };
         self.gpu.begin_access();
@@ -268,7 +275,7 @@ impl Session {
                     &mut self.gpu,
                     &mut self.textures,
                     projection.frame,
-                    projection.filter,
+                    &projection.effects,
                     self.extent,
                     self.now,
                     scene_changed,
@@ -278,6 +285,14 @@ impl Session {
         result?;
         self.choices = projection.choice_areas;
         self.rendered = Some(scene.clone());
+        self.next_effect_update = projection
+            .effects
+            .iter()
+            .filter_map(|pass| match &pass.effect {
+                SceneEffect::OldMovie(film) => Some(film.next_update_ms),
+                SceneEffect::Color(_) => None,
+            })
+            .min();
         self.dirty = false;
         Ok(1)
     }
@@ -1027,19 +1042,20 @@ impl Session {
     fn capture_screenshot(&mut self, size: [u32; 2]) -> Result<(), String> {
         let scene = self.vm.scene();
         let display = self.display_scene(scene);
-        let frame = project_interactive_frame(
+        let frame = project_interactive_frame_at(
             display.as_ref().unwrap_or(scene),
             self.extent,
             &self.assets,
             &[],
             None,
+            self.now,
         )?;
         self.gpu.begin_access();
         let pixels = self.effects.snapshot(
             &mut self.gpu,
             &mut self.textures,
             frame.frame,
-            frame.filter,
+            &frame.effects,
             self.extent,
         );
         self.gpu.end_access();

@@ -1,13 +1,13 @@
 # RNScripter scene adapter
 
-This standalone crate projects a published RNScripter scene into the Art3m1s shared draw format. Supply decoded images and rasterized glyphs through `FrameAssets`. The Host supplies the target and submits the returned frame with the shared renderer. Use `project_interactive_frame` for scene filters and choice hit areas. Apply a returned filter to the composited prefix before drawing the remaining commands.
+This standalone crate projects a published RNScripter scene into the Art3m1s shared draw format. Supply decoded images and rasterized glyphs through `FrameAssets`. The Host supplies the target and submits the returned frame with the shared renderer. Use `project_interactive_frame_at` for scene effects and choice hit areas. Supply script time in milliseconds. Apply each returned effect to the composited prefix, then continue drawing in order.
 
 From the Art3m1s Core repository root, point `RNSCRIPTER_SOURCE` to a Git repository containing the pinned RNScripter revision. Then run:
 
 ```sh
 adapter=crates/engines/art3m1s-rnscripter
 git clone "$RNSCRIPTER_SOURCE" "$adapter/rnscripter"
-git -C "$adapter/rnscripter" checkout --detach 25cf64823a52f5606c572f186c5ce7f91b52a85a
+git -C "$adapter/rnscripter" checkout --detach 0e26031457f0f315d615f190834f54d5a4613b7a
 cargo test --locked --manifest-path "$adapter/Cargo.toml"
 ```
 
@@ -26,3 +26,5 @@ On macOS, the Host may attach a stage-sized BGRA IOSurface with `arns_attach_ios
 After a tick, `arns_take_fullscreen_request` returns `1` for fullscreen, `0` for windowed, or `-1` if there is no request. Apply the request using the Host’s window rules before the next tick. Supply the current window state with `arns_set_fullscreen` at startup and after window changes.
 
 On a macOS host with Metal, run `python3 tools/host-smoke/rnscripter_pause.py PATH_TO_RNSCRIPTER_HOST_DYLIB` from the Core repository root to verify pause and resume through the session API. The check generates its own script.
+
+Use `tools/host-smoke/rnscripter_layers.py` and `tools/host-smoke/rnscripter_screenshot.py` with the same library argument to verify layer effects and scripted screenshot behavior on Metal.

@@ -7,7 +7,9 @@ mod menu;
 mod screen_blits;
 
 pub use choices::{ChoiceArea, InteractiveFrame};
-pub use menu::{MenuRow, project_menu_frame, project_menu_frame_with_body};
+pub use menu::{
+    MenuRow, project_menu_frame, project_menu_frame_with_body, project_menu_frame_with_body_at,
+};
 
 use std::collections::HashSet;
 
@@ -16,9 +18,10 @@ use art3m1s_render::{
     BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, Extent2D, TextureId, TextureInfo,
 };
 use glam::{Affine2, Vec2};
+use rnscripter::host_effects::{OldMovieFrame, old_movie_frame};
 use rnscripter::{
-    Background, Button, DialogueGlyph, ImageSpec, ImageTransparency, Scene, SceneFilter, Sprite,
-    StandingPosition, TextDirection, TextImageSpec,
+    Background, Button, DialogueGlyph, ImageSpec, ImageTransparency, LayerEffect, Scene,
+    SceneFilter, Sprite, StandingPosition, TextDirection, TextImageSpec,
 };
 
 /// A Host texture lookup for an image sheet or a rasterized text sprite.
@@ -64,12 +67,20 @@ pub fn project_interactive_frame<'a>(
     options: &[String],
     focused: Option<usize>,
 ) -> Result<InteractiveFrame<'a>, String> {
-    let (scope, choice_areas) = project_scene(scene, extent, assets, options, focused)?;
-    Ok(InteractiveFrame {
-        frame: scope.frame,
-        filter: scope.filter,
-        choice_areas,
-    })
+    project_interactive_frame_at(scene, extent, assets, options, focused, 0)
+}
+
+/// Project effects using the elapsed time of the running script.
+pub fn project_interactive_frame_at<'a>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a impl FrameAssets,
+    options: &[String],
+    focused: Option<usize>,
+    now_ms: u64,
+) -> Result<InteractiveFrame<'a>, String> {
+    let (scope, choice_areas) = project_scene(scene, extent, assets, options, focused, now_ms)?;
+    Ok(scope.finish(choice_areas))
 }
 
 /// Draw the frame clear and its first `prefix_len` commands into an offscreen target.
@@ -80,12 +91,24 @@ pub struct SceneFilterPass {
     pub filter: SceneFilter,
 }
 
+/// Apply an effect after drawing `prefix_len` commands, then continue compositing.
+pub struct SceneEffectPass {
+    pub prefix_len: usize,
+    pub effect: SceneEffect,
+}
+
+pub enum SceneEffect {
+    Color(SceneFilter),
+    OldMovie(OldMovieFrame),
+}
+
 fn project_scene<'a, A: FrameAssets>(
     scene: &Scene,
     extent: Extent2D,
     assets: &'a A,
     options: &[String],
     focused: Option<usize>,
+    now_ms: u64,
 ) -> Result<(Projection<'a, A>, Vec<ChoiceArea>), String> {
     let mut scope = Projection {
         assets,
@@ -98,7 +121,9 @@ fn project_scene<'a, A: FrameAssets>(
             }),
         },
         ids: HashSet::new(),
-        filter: None,
+        effects: Vec::new(),
+        extent,
+        now_ms,
     };
     let view = Vec2::new(extent.width as f32, extent.height as f32);
     if let Background::Image(path) = &scene.background
@@ -118,7 +143,7 @@ fn project_scene<'a, A: FrameAssets>(
             ))
             .rev()
         {
-            scope.sprite(sprite)?;
+            scope.sprite(scene, sprite)?;
         }
     }
     for (position, path) in scene.standing_back_to_front() {
@@ -147,7 +172,7 @@ fn project_scene<'a, A: FrameAssets>(
     }
     if !scene.sprites_hidden {
         for (_, sprite) in scene.sprites.range(..=scene.standing_layer).rev() {
-            scope.sprite(sprite)?;
+            scope.sprite(scene, sprite)?;
         }
     }
     if !scene.window_behind_sprites {
@@ -177,15 +202,35 @@ struct Projection<'a, A> {
     assets: &'a A,
     frame: SceneFrame<'a>,
     ids: HashSet<TextureId>,
-    filter: Option<SceneFilterPass>,
+    effects: Vec<SceneEffectPass>,
+    extent: Extent2D,
+    now_ms: u64,
 }
 
 impl<'a, A: FrameAssets> Projection<'a, A> {
-    fn set_filter(&mut self, filter: SceneFilter) {
-        self.filter = (!filter.is_identity()).then_some(SceneFilterPass {
-            prefix_len: self.frame.draw.commands.len(),
-            filter,
+    fn finish(self, choice_areas: Vec<ChoiceArea>) -> InteractiveFrame<'a> {
+        let filter = self.effects.iter().find_map(|pass| match pass.effect {
+            SceneEffect::Color(filter) => Some(SceneFilterPass {
+                prefix_len: pass.prefix_len,
+                filter,
+            }),
+            SceneEffect::OldMovie(_) => None,
         });
+        InteractiveFrame {
+            frame: self.frame,
+            filter,
+            effects: self.effects,
+            choice_areas,
+        }
+    }
+
+    fn set_filter(&mut self, filter: SceneFilter) {
+        if !filter.is_identity() {
+            self.effects.push(SceneEffectPass {
+                prefix_len: self.frame.draw.commands.len(),
+                effect: SceneEffect::Color(filter),
+            });
+        }
     }
 
     fn image(
@@ -201,8 +246,15 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
             .and_then(|texture| self.bind(texture, spec.cells, cell)))
     }
 
-    fn sprite(&mut self, sprite: &Sprite) -> Result<(), String> {
-        if !sprite.visible || sprite.opacity == 0 || sprite.layer_id().is_some() {
+    fn sprite(&mut self, scene: &Scene, sprite: &Sprite) -> Result<(), String> {
+        if !sprite.visible {
+            return Ok(());
+        }
+        if let Some(layer) = sprite.layer_id() {
+            self.old_movie(scene, layer);
+            return Ok(());
+        }
+        if sprite.opacity == 0 {
             return Ok(());
         }
         let quad = if let Some(style) = &sprite.multiline_text {
@@ -234,6 +286,56 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
         Ok(())
     }
 
+    fn old_movie(&mut self, scene: &Scene, layer: u16) {
+        let Some(LayerEffect::OldMovie {
+            interval_ms,
+            settings: Some(settings),
+        }) = scene.layers.get(&layer)
+        else {
+            return;
+        };
+        let dust_spec = (settings.dust > 0)
+            .then_some(settings.dust_sprite)
+            .flatten()
+            .and_then(|slot| scene.sprites.get(&slot))
+            .filter(|sprite| sprite.layer_id().is_none() && sprite.multiline_text.is_none())
+            .and_then(|sprite| ImageSpec::parse(&sprite.image, ImageTransparency::KeyTopLeft).ok());
+        let dust_cells = dust_spec.map_or(0, |spec| spec.cells);
+        if settings.blur == 0
+            && settings.noise == 0
+            && settings.glow == 0
+            && settings.scratches == 0
+            && dust_cells == 0
+        {
+            return;
+        }
+        let mut film = old_movie_frame(
+            *interval_ms,
+            *settings,
+            layer,
+            self.now_ms,
+            [self.extent.width, self.extent.height],
+            dust_cells,
+        );
+        let dust = std::mem::take(&mut film.dust);
+        self.effects.push(SceneEffectPass {
+            prefix_len: self.frame.draw.commands.len(),
+            effect: SceneEffect::OldMovie(film),
+        });
+        if let Some(spec) = dust_spec {
+            for speck in dust {
+                if let Some(quad) = self
+                    .assets
+                    .image(ImageSource::Raster(spec))
+                    .and_then(|texture| self.bind(texture, spec.cells, speck.cell))
+                {
+                    let origin = Vec2::from_array(speck.position.map(|axis| axis as f32));
+                    self.push(quad.command(Affine2::from_translation(origin), [1.; 4]));
+                }
+            }
+        }
+    }
+
     fn text_sprite(&mut self, sprite: &Sprite, cells: usize) -> Option<Quad> {
         let cells = u16::try_from(cells).ok()?;
         let texture = self.assets.image(ImageSource::Text(sprite))?;
@@ -243,7 +345,7 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
     fn extended_sprites(&mut self, scene: &Scene) -> Result<(), String> {
         if !scene.extended_sprites_hidden {
             for sprite in scene.extended_sprites.values().rev() {
-                self.sprite(sprite)?;
+                self.sprite(scene, sprite)?;
             }
         }
         Ok(())

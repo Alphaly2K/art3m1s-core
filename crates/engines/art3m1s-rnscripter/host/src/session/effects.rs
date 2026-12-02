@@ -4,12 +4,14 @@ use art3m1s_render::host::{DrawPass, FrameTextures, SceneFrame, draw_frame};
 use art3m1s_render::{
     BlendMode, ClipRect, DrawCommand, DrawList, Extent2D, FrameCapture, FrameTarget, GpuBackend,
     RenderTarget, RenderTargetDesc, SPRITE_MONOCHROME_SHADER, SPRITE_MOSAIC_SHADER,
-    SPRITE_RULE_REVEAL_SHADER, ShaderEffect, TextureData, TextureDesc, TextureId, TextureInfo,
-    TextureOrigin,
+    SPRITE_OLD_MOVIE_SHADER, SPRITE_RULE_REVEAL_SHADER, ShaderEffect, TextureData, TextureDesc,
+    TextureId, TextureInfo, TextureOrigin,
 };
-use art3m1s_rnscripter::SceneFilterPass;
-use rnscripter::host_effects::{reveal_rects, scroll_offsets, shake_offset, transition_progress};
-use rnscripter::{NegativeFilter, Scene, Shake, decode_rule_mask};
+use art3m1s_rnscripter::{SceneEffect, SceneEffectPass};
+use rnscripter::host_effects::{
+    OldMovieFrame, reveal_rects, scroll_offsets, shake_offset, transition_progress,
+};
+use rnscripter::{NegativeFilter, Scene, SceneFilter, Shake, decode_rule_mask};
 
 use crate::assets::Assets;
 
@@ -62,7 +64,7 @@ pub(super) struct VisualEffects {
     previous: Option<TextureId>,
     mask: Option<TextureId>,
     target: Option<RenderTarget>,
-    filter_target: Option<RenderTarget>,
+    filter_targets: [Option<RenderTarget>; 2],
 }
 
 impl VisualEffects {
@@ -120,7 +122,7 @@ impl VisualEffects {
         gpu: &mut dyn GpuBackend,
         textures: &mut FrameTextures,
         frame: SceneFrame<'_>,
-        filter: Option<SceneFilterPass>,
+        effects: &[SceneEffectPass],
         extent: Extent2D,
     ) -> Result<Vec<u8>, String> {
         let desc = RenderTargetDesc::sampled_rgba8(extent.width, extent.height);
@@ -131,9 +133,9 @@ impl VisualEffects {
             textures,
             output,
             frame,
-            filter,
+            effects,
             extent,
-            &mut self.filter_target,
+            &mut self.filter_targets,
         )
         .and_then(|()| gpu.readback_owned(output, extent));
         gpu.destroy_render_target(target.id);
@@ -145,7 +147,7 @@ impl VisualEffects {
         gpu: &mut dyn GpuBackend,
         textures: &mut FrameTextures,
         frame: SceneFrame<'_>,
-        filter: Option<SceneFilterPass>,
+        effects: &[SceneEffectPass],
         extent: Extent2D,
         now_ms: u64,
         scene_changed: bool,
@@ -156,9 +158,9 @@ impl VisualEffects {
                 textures,
                 FrameTarget::Main,
                 frame,
-                filter,
+                effects,
                 extent,
-                &mut self.filter_target,
+                &mut self.filter_targets,
             )?;
             return Ok(());
         };
@@ -176,9 +178,9 @@ impl VisualEffects {
                 textures,
                 FrameTarget::Offscreen(target.id),
                 frame,
-                filter,
+                effects,
                 extent,
-                &mut self.filter_target,
+                &mut self.filter_targets,
             )?;
         }
         let mut list = DrawList::new();
@@ -260,55 +262,102 @@ fn draw_scene(
     textures: &mut FrameTextures,
     output: FrameTarget,
     frame: SceneFrame<'_>,
-    filter: Option<SceneFilterPass>,
+    effects: &[SceneEffectPass],
     extent: Extent2D,
-    filter_target: &mut Option<RenderTarget>,
+    filter_targets: &mut [Option<RenderTarget>; 2],
 ) -> Result<(), String> {
-    let Some(filter) = filter else {
+    if effects.is_empty() {
         textures.draw(gpu, output, frame)?;
         return Ok(());
-    };
-    let target = if let Some(target) = *filter_target {
-        target
-    } else {
-        let desc = RenderTargetDesc::sampled_rgba8(extent.width, extent.height);
-        let target = gpu.create_render_target("rnscripter-scene-filter", desc)?;
-        *filter_target = Some(target);
-        target
-    };
+    }
+    for (index, target) in filter_targets.iter_mut().take(effects.len()).enumerate() {
+        if target.is_none() {
+            let desc = RenderTargetDesc::sampled_rgba8(extent.width, extent.height);
+            *target = Some(gpu.create_render_target(&format!("rnscripter-filter-{index}"), desc)?);
+        }
+    }
     textures.with_textures(gpu, frame.draw, &frame.textures, |gpu, draw| {
-        let (prefix, overlays) = draw.commands.split_at(filter.prefix_len);
-        let prefix = DrawList {
-            commands: prefix.to_vec(),
-            ..Default::default()
-        };
-        draw_frame(gpu, FrameTarget::Offscreen(target.id), &prefix, frame.pass)?;
-        let mut composite = surface(target.color, extent, [0, 0], 1.0);
-        let negative = filter.filter.negative;
-        if let Some(tint) = filter.filter.monochrome {
-            composite.color.multiply = tint.map(|channel| f32::from(channel) / 255.0);
-            composite.color.negative = negative == NegativeFilter::AfterMonochrome;
-            composite.shader = Some(ShaderEffect {
-                name: SPRITE_MONOCHROME_SHADER.into(),
-                uniforms: [(
-                    "invert_input".into(),
-                    vec![f32::from(negative == NegativeFilter::BeforeMonochrome)],
-                )]
-                .into(),
-                mask_texture: None,
-                user_texture: None,
-            });
-        } else {
-            composite.color.negative = negative != NegativeFilter::Off;
-        }
+        let mut start = 0;
         let mut list = DrawList::new();
-        list.push(composite);
-        for overlay in overlays {
-            list.push(overlay.clone());
+        let mut clear = frame.pass;
+        for (index, pass) in effects.iter().enumerate() {
+            let target = filter_targets[index % 2].expect("filter target allocated");
+            list.commands
+                .extend_from_slice(&draw.commands[start..pass.prefix_len]);
+            draw_frame(gpu, FrameTarget::Offscreen(target.id), &list, clear)?;
+            list.commands.clear();
+            let composite = surface(target.color, extent, [0, 0], 1.0);
+            list.commands.push(match &pass.effect {
+                SceneEffect::Color(filter) => color_filter(composite, *filter),
+                SceneEffect::OldMovie(film) => old_movie(composite, film),
+            });
+            start = pass.prefix_len;
+            clear = BLACK;
         }
-        draw_frame(gpu, output, &list, BLACK)?;
+        list.commands.extend_from_slice(&draw.commands[start..]);
+        draw_frame(gpu, output, &list, clear)?;
         Ok(())
     })
+}
+
+fn color_filter(mut composite: DrawCommand, filter: SceneFilter) -> DrawCommand {
+    let negative = filter.negative;
+    if let Some(tint) = filter.monochrome {
+        composite.color.multiply = tint.map(|channel| f32::from(channel) / 255.0);
+        composite.color.negative = negative == NegativeFilter::AfterMonochrome;
+        composite.shader = Some(ShaderEffect {
+            name: SPRITE_MONOCHROME_SHADER.into(),
+            uniforms: [(
+                "invert_input".into(),
+                vec![f32::from(negative == NegativeFilter::BeforeMonochrome)],
+            )]
+            .into(),
+            mask_texture: None,
+            user_texture: None,
+        });
+    } else {
+        composite.color.negative = negative != NegativeFilter::Off;
+    }
+    composite
+}
+
+fn old_movie(mut composite: DrawCommand, film: &OldMovieFrame) -> DrawCommand {
+    let [x, y] = film.blur_offset;
+    composite.shader = Some(ShaderEffect {
+        name: SPRITE_OLD_MOVIE_SHADER.into(),
+        uniforms: [
+            (
+                "film".into(),
+                vec![
+                    x as f32,
+                    y as f32,
+                    f32::from(film.noise),
+                    f32::from(film.glow),
+                ],
+            ),
+            (
+                "seed".into(),
+                vec![(film.seed & 0xffff) as f32, (film.seed >> 16) as f32],
+            ),
+            (
+                "scratches".into(),
+                film.scratches
+                    .iter()
+                    .flat_map(|scratch| {
+                        [
+                            scratch.top_x as f32,
+                            scratch.bottom_x as f32,
+                            f32::from(scratch.delta),
+                        ]
+                    })
+                    .collect(),
+            ),
+        ]
+        .into(),
+        mask_texture: None,
+        user_texture: None,
+    });
+    composite
 }
 
 fn upload_mask(

@@ -173,6 +173,47 @@ fragment float4 sprite_fragment(
     return color;
 }
 
+struct OldMovieUniforms {
+    float4 film; // blur offset x/y, grain level, glow
+    float4 seed; // low/high 16-bit halves of the grain seed
+    float4 scratches[4]; // top x, bottom x, signed intensity
+};
+
+uint old_movie_hash(uint value) {
+    value = (value ^ (value >> 16)) * 0x7feb352du;
+    value = (value ^ (value >> 15)) * 0x846ca68bu;
+    return value ^ (value >> 16);
+}
+
+fragment float4 old_movie_fragment(
+    RasterData in [[stage_in]],
+    texture2d<float> source [[texture(0)]],
+    constant OldMovieUniforms &uniforms [[buffer(0)]]) {
+    uint2 size = uint2(source.get_width(), source.get_height());
+    uint2 pixel = texel_at_uv(in.uv, size);
+    int2 neighbor = clamp(int2(pixel) + int2(clamp(uniforms.film.xy, -3.0, 3.0)),
+        int2(0), int2(size - uint2(1)));
+    float3 rgb = round(source.read(pixel).rgb * 255.0);
+    float3 sample = round(source.read(uint2(neighbor)).rgb * 255.0);
+    rgb = floor((rgb + sample) / 2.0);
+    uint seed = uint(clamp(uniforms.seed.x, 0.0, 65535.0))
+        | (uint(clamp(uniforms.seed.y, 0.0, 65535.0)) << 16);
+    uint grain_key = seed ^ (pixel.x * 0x9e3779b9u) ^ (pixel.y * 0x85ebca6bu);
+    uint noise = uint(clamp(uniforms.film.z, 0.0, 24.0));
+    float grain = float(old_movie_hash(grain_key) % (noise + 1u));
+    rgb = clamp(rgb + clamp(uniforms.film.w, 0.0, 24.0) - grain, 0.0, 255.0);
+    uint lines = max(size.y - 1u, 1u);
+    for (uint index = 0; index < 4u; ++index) {
+        float3 scratch = uniforms.scratches[index].xyz;
+        uint2 ends = uint2(clamp(scratch.xy, 0.0, float(size.x - 1u)));
+        uint x = (ends.x * (lines - pixel.y) + ends.y * pixel.y + lines / 2u) / lines;
+        if (pixel.x == x) {
+            rgb = clamp(rgb + scratch.z, 0.0, 255.0);
+        }
+    }
+    return float4(rgb / 255.0, 1.0);
+}
+
 // Smooth oblique edges without softening already aligned horizontal and vertical lines.
 fragment float4 present_antialias_fragment(
     RasterData in [[stage_in]],

@@ -36,7 +36,22 @@ pub fn project_menu_frame_with_body<'a>(
     rows: &[MenuRow<'_>],
     selected: Option<usize>,
 ) -> Result<InteractiveFrame<'a>, String> {
-    let (mut scope, _) = project_scene(scene, extent, assets, &[], None)?;
+    project_menu_frame_with_body_at(scene, extent, assets, title, body, rows, selected, 0)
+}
+
+/// Overlay a menu while displaying effects at the given script time.
+#[allow(clippy::too_many_arguments)]
+pub fn project_menu_frame_with_body_at<'a>(
+    scene: &Scene,
+    extent: Extent2D,
+    assets: &'a impl FrameAssets,
+    title: &str,
+    body: Option<&str>,
+    rows: &[MenuRow<'_>],
+    selected: Option<usize>,
+    now_ms: u64,
+) -> Result<InteractiveFrame<'a>, String> {
+    let (mut scope, _) = project_scene(scene, extent, assets, &[], None, now_ms)?;
     let choice_areas = scope.menu(
         extent,
         title,
@@ -45,11 +60,7 @@ pub fn project_menu_frame_with_body<'a>(
         selected,
         scene.dialogue_font.as_deref(),
     );
-    Ok(InteractiveFrame {
-        frame: scope.frame,
-        filter: scope.filter,
-        choice_areas,
-    })
+    Ok(scope.finish(choice_areas))
 }
 
 impl<A: FrameAssets> Projection<'_, A> {

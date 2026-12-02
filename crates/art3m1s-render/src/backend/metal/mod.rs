@@ -307,6 +307,7 @@ enum MetalSurface {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ShaderKind {
     Sprite,
+    OldMovie,
     Projected,
     PresentAntialias,
     Unpremultiply,
@@ -3415,6 +3416,16 @@ impl MetalBackend {
                     }
                 }
             }
+        } else if shader == ShaderKind::OldMovie {
+            let parameters = old_movie_uniforms(command);
+            unsafe {
+                encoder.setFragmentTexture_atIndex(Some(&source), 0);
+                encoder.setFragmentBytes_length_atIndex(
+                    value_bytes(&parameters),
+                    std::mem::size_of_val(&parameters),
+                    0,
+                );
+            }
         } else {
             unsafe {
                 encoder.setFragmentTexture_atIndex(Some(&source), 0);
@@ -3554,6 +3565,7 @@ impl MetalBackend {
         });
         let fragment_name = NSString::from_str(match key.shader {
             ShaderKind::Sprite => "sprite_fragment",
+            ShaderKind::OldMovie => "old_movie_fragment",
             ShaderKind::Projected => "projected_fragment",
             ShaderKind::PresentAntialias => "present_antialias_fragment",
             ShaderKind::Unpremultiply => "unpremultiply_fragment",
@@ -3602,6 +3614,7 @@ impl MetalBackend {
                 | crate::shader::SPRITE_PIXEL_COPY_SHADER
                 | crate::shader::SPRITE_RULE_REVEAL_SHADER,
             ) => ShaderKind::Sprite,
+            Some(crate::shader::SPRITE_OLD_MOVIE_SHADER) => ShaderKind::OldMovie,
             Some(DXVK_STRAIGHT_ALPHA_INPUT) => ShaderKind::Unpremultiply,
             Some(crate::shader::PRESENT_ANTIALIAS_SHADER) => ShaderKind::PresentAntialias,
             Some(crate::shader::ALPHA_MASK_SHADER) => ShaderKind::AlphaMask,
@@ -4006,6 +4019,27 @@ fn vertex_uniforms(command: &DrawCommand, stage: Extent2D) -> VertexUniforms {
         uv_scale: command.clip.uv_scale,
         padding: [0.0; 2],
     }
+}
+
+fn old_movie_uniforms(command: &DrawCommand) -> [[f32; 4]; 6] {
+    let mut uniforms = [[0.0; 4]; 6];
+    if let Some(effect) = &command.shader {
+        for (row, name) in uniforms[..2].iter_mut().zip(["film", "seed"]) {
+            if let Some(values) = effect.uniforms.get(name) {
+                for (field, value) in row.iter_mut().zip(values.iter().copied()) {
+                    *field = if value.is_finite() { value } else { 0.0 };
+                }
+            }
+        }
+        if let Some(scratches) = effect.uniforms.get("scratches") {
+            for (row, scratch) in uniforms[2..].iter_mut().zip(scratches.chunks_exact(3)) {
+                if scratch.iter().all(|value| value.is_finite()) {
+                    row[..3].copy_from_slice(scratch);
+                }
+            }
+        }
+    }
+    uniforms
 }
 
 fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {

@@ -23,10 +23,13 @@ impl ChoiceArea {
     }
 }
 
-/// A scene projection with an optional filter pass and script-space choice hit areas.
+/// A scene projection with compositing effects and script-space choice hit areas.
 pub struct InteractiveFrame<'a> {
     pub frame: SceneFrame<'a>,
+    /// The color filter, also included in `effects`.
     pub filter: Option<super::SceneFilterPass>,
+    /// Effects in compositing order. Each effect takes the scene composed so far.
+    pub effects: Vec<super::SceneEffectPass>,
     pub choice_areas: Vec<ChoiceArea>,
 }
 

@@ -31,6 +31,9 @@ pub const SPRITE_MONOCHROME_SHADER: &str = "sprite-monochrome";
 /// from the first source pixel rather than the center of the source footprint.
 /// Available on Metal.
 pub const SPRITE_PIXEL_COPY_SHADER: &str = "sprite-pixel-copy";
+/// Blur and tint a composited stage with animated grain and scratches.
+/// Available on Metal.
+pub const SPRITE_OLD_MOVIE_SHADER: &str = "sprite-old-movie";
 /// Reveal a sprite with the red channel of `mask_texture`. `progress` is in
 /// `[0, 1]`. Set `soft` to 1 for gradual coverage or leave it at 0 for a cutoff.
 /// Available on Metal.
