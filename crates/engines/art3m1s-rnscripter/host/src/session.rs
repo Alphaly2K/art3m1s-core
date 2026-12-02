@@ -509,9 +509,10 @@ impl Session {
             (None, false) => 0,
             (None, true) => len - 1,
         };
-        let (hit, center) = buttons[index];
+        let (hit, [x, y]) = buttons[index];
+        // Later waits hit-test the same position against their own buttons.
+        self.set_pointer_position(x, y);
         self.keyboard_button = Some(hit);
-        self.vm.set_pointer_position(center);
         if self
             .vm
             .hover_activation_range()

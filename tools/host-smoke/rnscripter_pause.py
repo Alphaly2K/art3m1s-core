@@ -32,6 +32,10 @@ def verify_pause(library):
     set_translation = bind("set_translation", integer, handle, ffi.c_char_p)
     pixels = (ffi.c_ubyte * (640 * 480 * 4))()
 
+    def send_key(game, code):
+        key_event(game, code, True)
+        key_event(game, code, False)
+
     def frame(game):
         assert read(game, pixels, len(pixels)) == 0
         return bytes(pixels)
@@ -115,10 +119,6 @@ def verify_pause(library):
         game = open_game(os.fsencode(directory))
         assert game, "could not start RNScripter Host"
 
-        def send_key(code):
-            key_event(game, code, True)
-            key_event(game, code, False)
-
         def highlighted(y):
             picture = frame(game)
             return any(
@@ -129,15 +129,15 @@ def verify_pause(library):
 
         try:
             assert tick(game, 0) == 1
-            send_key(40)
+            send_key(game, 40)
             assert tick(game, 0) == 1 and highlighted(60)
-            send_key(40)
+            send_key(game, 40)
             assert tick(game, 0) == 1 and highlighted(120)
-            send_key(40)
+            send_key(game, 40)
             assert tick(game, 0) == 1 and highlighted(60)
             move(game, 27, 123)
             assert tick(game, 0) == 1 and highlighted(120)
-            send_key(38)
+            send_key(game, 38)
             assert tick(game, 0) == 1 and highlighted(60)
             key_event(game, 13, True)
             pause(game, True)
@@ -149,10 +149,41 @@ def verify_pause(library):
             assert tick(game, 0) == 0 and highlighted(60), "uncaptured wheel changed focus"
             key_event(game, 13, False)
             assert tick(game, 0) == 1 and frame(game)[:4].hex() == "224466ff"
-            send_key(38)
+            send_key(game, 38)
             assert tick(game, 0) == 1 and frame(game)[:4].hex() == "6688aaff"
             wheel(game, True)
             assert tick(game, 0) == 1 and frame(game)[:4].hex() == "88aaccff"
+        finally:
+            close(game)
+
+    with TemporaryDirectory(prefix="rnscripter-button-waits-") as directory:
+        (Path(directory) / "0.txt").write_text(
+            "*define\ngame\n*start\nbg #102030,1\n"
+            "btn 17,20,60,60,30,0,0\nbtn 23,20,120,60,30,0,0\n"
+            "btnwait2 %0\ngetmousepos %4,%5\n"
+            "if %0=23 if %4=50 if %5=135 bg #224466,1\n"
+            "btnwait2 %1\nif %1=23 bg #446688,1\n"
+            "bclear\nbtn 31,20,120,60,30,0,0\n"
+            "btnwait %2\nif %2=31 bg #6688aa,1\n"
+            "btnwait2 %3\nif %3=0 bg #88aacc,1\nclick\nend\n",
+            encoding="ascii",
+        )
+        game = open_game(os.fsencode(directory))
+        assert game, "could not start RNScripter Host"
+        try:
+            assert tick(game, 0) == 1
+            move(game, 27, 70)
+            send_key(game, 40)
+            assert tick(game, 0) == 1
+
+            for color, expected in [
+                ("224466ff", "selected button and its script pointer coordinates"),
+                ("446688ff", "same button on the next wait"),
+                ("6688aaff", "replacement button at the same coordinates"),
+                ("88aaccff", "empty hit after btnwait clears the button"),
+            ]:
+                send_key(game, 13)
+                assert tick(game, 0) == 1 and frame(game)[:4].hex() == color, expected
         finally:
             close(game)
 
