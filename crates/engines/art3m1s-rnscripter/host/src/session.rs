@@ -32,6 +32,7 @@ use effects::{TimedEffect, VisualEffects};
 const MAX_REQUESTS_PER_TICK: usize = 32;
 const INSTRUCTION_BUDGET: usize = 2048;
 const SKIP_INTERVAL_MS: u64 = 60;
+const KEY_F10: u32 = 121;
 
 #[derive(Default, PartialEq, Eq)]
 enum Wait {
@@ -48,6 +49,8 @@ enum Wait {
 enum MenuContent {
     Standard,
     ScriptPrompt,
+    ScriptMenu(Vec<usize>),
+    ScriptVersion { path: Vec<usize>, entry: usize },
     SaveSlots { saving: bool, page: usize },
     History(usize),
 }
@@ -254,7 +257,7 @@ impl Session {
                 } else {
                     (None, None)
                 };
-            let labels = self.translate_right_menu_labels(menu);
+            let labels = self.translate_menu_labels(menu);
             project_menu_frame_at(
                 display,
                 self.extent,
@@ -816,6 +819,9 @@ impl Session {
         };
         let click_key = matches!(key, 13 | 27 | 32);
         if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
+            if key == KEY_F10 && fresh_press && self.open_script_menu() {
+                return;
+            }
             let input = self.button_key_input(key);
             if (click_key || input.is_some()) && fresh_press && self.stop_auto_mode() {
                 return;
@@ -838,7 +844,7 @@ impl Session {
                     self.input.get_or_insert(input);
                 }
             }
-        } else if pressed && (fresh_press || !click_key) {
+        } else if pressed && (fresh_press || !(click_key || key == KEY_F10)) {
             self.key(key);
         }
     }
@@ -891,6 +897,9 @@ impl Session {
         }
         if self.menu.is_some() {
             self.menu_key(key);
+            return;
+        }
+        if key == KEY_F10 && self.open_script_menu() {
             return;
         }
         self.last_key = Some(key);

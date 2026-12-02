@@ -2,19 +2,20 @@
 
 use art3m1s_rnscripter::MenuRow;
 use rnscripter::host_menu::{MenuAction, MenuConfirmation, MenuModal};
-use rnscripter::{AudioEvent, Input, MenuSound, SystemRequest};
+use rnscripter::{AudioEvent, Input, MenuBarAction, MenuBarEntry, MenuSound, SystemRequest};
 
 use super::{MenuContent, Session, Wait};
 
 impl Session {
-    pub(super) fn translate_right_menu_labels(&self, menu: &MenuModal) -> Vec<Option<String>> {
-        if !self.vm.right_menu().is_some_and(|items| !items.is_empty()) {
-            return Vec::new();
-        }
+    pub(super) fn translate_menu_labels(&self, menu: &MenuModal) -> Vec<Option<String>> {
+        let has_right_menu = self.vm.right_menu().is_some_and(|items| !items.is_empty());
         let mut translation = self.translation.lock().unwrap();
         (0..menu.labels().len())
             .map(|index| match menu.action(index) {
-                Some(MenuAction::System(_)) => translation.lookup(menu.source_label(index)?),
+                Some(MenuAction::ScriptEntry(_)) => translation.lookup(menu.source_label(index)?),
+                Some(MenuAction::System(_)) if has_right_menu => {
+                    translation.lookup(menu.source_label(index)?)
+                }
                 _ => None,
             })
             .collect()
@@ -54,6 +55,21 @@ impl Session {
     }
 
     fn return_from_menu(&mut self) {
+        match &self.menu_content {
+            MenuContent::ScriptMenu(path) => {
+                if let Some((&entry, parent)) = path.split_last()
+                    && self.show_script_menu(parent.to_vec(), Some(entry))
+                {
+                    return;
+                }
+            }
+            MenuContent::ScriptVersion { path, entry } => {
+                if self.show_script_menu(path.clone(), Some(*entry)) {
+                    return;
+                }
+            }
+            _ => {}
+        }
         self.dismiss_menu();
         if self.wait == Wait::System {
             self.input = Some(Input::Advance);
@@ -69,6 +85,92 @@ impl Session {
         self.vm.set_auto_mode(false, self.now);
         self.show_menu(menu);
         self.play_menu_sound(MenuSound::Open);
+    }
+
+    pub(super) fn open_script_menu(&mut self) -> bool {
+        if !matches!(self.wait, Wait::Advance | Wait::Choice(_) | Wait::Button)
+            || self.input.is_some()
+            || !self.show_script_menu(Vec::new(), None)
+        {
+            return false;
+        }
+        self.set_skipping(false);
+        self.vm.set_auto_mode(false, self.now);
+        self.key_release_pending.clear();
+        self.play_menu_sound(MenuSound::Open);
+        true
+    }
+
+    fn script_entries(&self, path: &[usize]) -> Option<&[MenuBarEntry]> {
+        let mut entries = self.vm.menu_bar()?;
+        for &index in path {
+            let MenuBarAction::Submenu(children) = &entries.get(index)?.action else {
+                return None;
+            };
+            entries = children;
+        }
+        Some(entries)
+    }
+
+    fn show_script_menu(&mut self, path: Vec<usize>, selected_entry: Option<usize>) -> bool {
+        let Some(entries) = self.script_entries(&path) else {
+            return false;
+        };
+        let mut rows = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| supported_script_action(&entry.action))
+            .map(|(index, entry)| (index, entry.caption.as_str()))
+            .peekable();
+        if rows.peek().is_none() {
+            return false;
+        }
+        let mut menu = MenuModal::script_entries(rows, path.is_empty());
+        if let Some(entry) = selected_entry
+            && let Some(row) = (0..menu.labels().len())
+                .find(|&row| menu.action(row) == Some(MenuAction::ScriptEntry(entry)))
+        {
+            menu.select(row);
+        }
+        self.show_menu(menu);
+        self.menu_content = MenuContent::ScriptMenu(path);
+        true
+    }
+
+    fn activate_script_entry(&mut self, index: usize) {
+        let MenuContent::ScriptMenu(path) = &self.menu_content else {
+            return;
+        };
+        let Some(entry) = self
+            .script_entries(path)
+            .and_then(|entries| entries.get(index))
+        else {
+            return;
+        };
+        match &entry.action {
+            MenuBarAction::Submenu(_) => {
+                let mut path = path.clone();
+                path.push(index);
+                self.show_script_menu(path, None);
+            }
+            MenuBarAction::System(request) => self.activate_menu_system(*request),
+            MenuBarAction::Fullscreen(enabled) => {
+                self.activate_menu_system(SystemRequest::Fullscreen(*enabled))
+            }
+            MenuBarAction::Version => {
+                let path = path.clone();
+                let menu = MenuModal::message("RNScripter", self.vm.version_text().unwrap_or(""));
+                self.show_menu(menu);
+                self.menu_content = MenuContent::ScriptVersion { path, entry: index };
+            }
+            action => {
+                if let Some(mode) = action.click_mode() {
+                    self.vm.set_click_mode(mode);
+                } else if let Some(speed) = action.text_speed() {
+                    self.vm.set_text_speed(speed);
+                }
+            }
+        }
     }
 
     fn slots_menu(&self, saving: bool, page: usize) -> MenuModal {
@@ -190,7 +292,28 @@ impl Session {
         match action {
             MenuAction::EmptySlot => false,
             MenuAction::System(SystemRequest::Load) => self.saves.is_some(),
+            MenuAction::ScriptEntry(index)
+                if let MenuContent::ScriptMenu(path) = &self.menu_content =>
+            {
+                self.script_entries(path)
+                    .and_then(|entries| entries.get(index))
+                    .is_some_and(|entry| match entry.action {
+                        MenuBarAction::System(SystemRequest::Load) => self.saves.is_some(),
+                        MenuBarAction::System(SystemRequest::Save) => {
+                            self.saves.is_some() && self.vm.saving_allowed()
+                        }
+                        _ => true,
+                    })
+            }
             _ => true,
+        }
+    }
+
+    fn activate_menu_system(&mut self, request: SystemRequest) {
+        self.dismiss_menu();
+        self.handle_menu_request(request);
+        if self.menu.is_none() && !self.dialogue_hidden && self.wait == Wait::System {
+            self.input = Some(Input::Advance);
         }
     }
 
@@ -203,13 +326,8 @@ impl Session {
             self.play_menu_sound(cue);
         }
         match action {
-            MenuAction::System(request) => {
-                self.dismiss_menu();
-                self.handle_menu_request(request);
-                if self.menu.is_none() && !self.dialogue_hidden && self.wait == Wait::System {
-                    self.input = Some(Input::Advance);
-                }
-            }
+            MenuAction::System(request) => self.activate_menu_system(request),
+            MenuAction::ScriptEntry(index) => self.activate_script_entry(index),
             MenuAction::SlotPage { saving, page } => self.show_slots(saving, page),
             MenuAction::History(index) => self.show_history(index),
             MenuAction::Confirm(action) => self.show_menu(MenuModal::confirm(action)),
@@ -263,5 +381,15 @@ impl Session {
         {
             crate::report_error(&error);
         }
+    }
+}
+
+fn supported_script_action(action: &MenuBarAction) -> bool {
+    match action {
+        MenuBarAction::Submenu(children) => children
+            .iter()
+            .any(|entry| supported_script_action(&entry.action)),
+        MenuBarAction::System(_) | MenuBarAction::Fullscreen(_) | MenuBarAction::Version => true,
+        _ => action.click_mode().is_some() || action.text_speed().is_some(),
     }
 }
