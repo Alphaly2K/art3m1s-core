@@ -855,7 +855,7 @@ impl Session {
                     };
                     if on_press {
                         let input = match (key, input) {
-                            (13, Input::ButtonKey(ButtonKey::Enter)) => Input::EnterDown,
+                            (_, Input::ButtonKey(key)) => Input::ButtonKeyDown(key),
                             (13, Input::ButtonHit(id)) => Input::ButtonDown(Some(id)),
                             (13, Input::Button(0)) => Input::ButtonDown(None),
                             (_, input) => input,
