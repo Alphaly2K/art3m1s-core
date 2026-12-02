@@ -36,6 +36,7 @@
 - RNScripter 的 `if` 和 `notif` 按脚本编码比较字符串。macOS Metal 回读验证了 Shift-JIS 和 UTF-8 分别进入符合其编码顺序的分支。
 - RNScripter 的 `return $0` 支持空值返回调用方，以及指定标签时跳转。VM 验证了在对白回调中存档、读档和继续对白。macOS Metal 回读验证了两条返回路径。
 - RNScripter 支持在子程序参数、跳转、返回和条件中拼接标签。VM 回归覆盖了在读取参数前存档，恢复后检查访问记录和跳转。macOS Metal 回读验证了脚本进入预期分支。
+- RNScripter 读档后在 `loadgosub` 前退出自动播放。VM 回归覆盖读档后等待输入，macOS Metal 回读验证了读档回调根据 `isskip` 进入预期分支。
 - RNScripter 的 `textcolor` 接受颜色字面量和字符串表达式。存档保留已显示对白的颜色。macOS Metal 回读验证了已有字形保留颜色，翻页后仍使用新颜色。 应用长度不同的译文时，行内颜色在译文对应位置切换。macOS 回读确认译文的两个颜色区域。
 - RNScripter 的 `selectcolor` 已接入标准选项和 `cselbtn`，`selectvoice` 通过 Host 混合选项音效。Metal 读回验证了初始高亮、移出选项、鼠标和键盘切换、同名后续选项重置，以及自定义按钮的颜色和脚本跳转。VM 测试验证了读档不重播展开音。签名 macOS 调试包已更新，包内含 RNScripter 播放组件和许可证。
 - RNScripter 的 `mesbox`、`yesnobox` 和 `okcancelbox` 标题及正文共用每游戏翻译。macOS 原生验证了运行中启用在线翻译、界面等待时更新译文、空译文时显示原文以及确认框默认拒绝。
