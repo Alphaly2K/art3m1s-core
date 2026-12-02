@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use art3m1s_render::host::{FramePixels, FrameTexture};
 use art3m1s_render::{Extent2D, TextureId};
@@ -16,6 +16,30 @@ use rnscripter::{
     Background, DialogueGlyph, ImageSpec, ImageTransparency, Sprite, TextDirection, TextImageSpec,
     TextWindow, decode_image,
 };
+
+const SYSTEM_FONT_PATHS: [&str; 4] = [
+    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+];
+static SYSTEM_FONTS: [OnceLock<Option<Arc<Font>>>; SYSTEM_FONT_PATHS.len()] =
+    [const { OnceLock::new() }; SYSTEM_FONT_PATHS.len()];
+
+fn system_fonts() -> impl Iterator<Item = &'static Arc<Font>> {
+    SYSTEM_FONTS
+        .iter()
+        .zip(SYSTEM_FONT_PATHS)
+        .filter_map(|(cached, path)| {
+            cached
+                .get_or_init(|| {
+                    Font::from_bytes(fs::read(path).ok()?, FontSettings::default())
+                        .ok()
+                        .map(Arc::new)
+                })
+                .as_ref()
+        })
+}
 
 #[derive(Clone)]
 struct Raster {
@@ -126,17 +150,8 @@ impl Assets {
             .read("default.ttf")
             .ok()
             .and_then(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok())
-            .or_else(|| {
-                [
-                    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-                    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-                    "/System/Library/Fonts/Supplemental/Arial.ttf",
-                ]
-                .iter()
-                .find_map(|path| {
-                    Font::from_bytes(fs::read(path).ok()?, FontSettings::default()).ok()
-                })
-            })
+            .map(Arc::new)
+            .or_else(|| system_fonts().next().cloned())
             .ok_or("no usable RNScripter font")?;
         Ok(Self {
             files,
@@ -144,7 +159,7 @@ impl Assets {
             images: RefCell::default(),
             glyphs: RefCell::default(),
             fonts: RefCell::default(),
-            fallback: Arc::new(fallback),
+            fallback,
         })
     }
 
@@ -235,11 +250,12 @@ impl Assets {
     fn raster_glyph(&self, key: &GlyphKey) -> Option<(Raster, [i32; 2])> {
         let [font_width, font_height] = key.size.map(i32::from);
         let font = self.font(key.font.as_deref());
-        let font = if font.lookup_glyph_index(key.character) == 0 {
-            &self.fallback
-        } else {
-            &font
-        };
+        let has_glyph = |font: &&Arc<Font>| font.lookup_glyph_index(key.character) != 0;
+        let font = [&font, &self.fallback]
+            .into_iter()
+            .find(has_glyph)
+            .or_else(|| system_fonts().find(has_glyph))
+            .unwrap_or(&self.fallback);
         let (metrics, mask) = font.rasterize(key.character, font_height as f32);
         if metrics.width == 0 || metrics.height == 0 {
             return None;
