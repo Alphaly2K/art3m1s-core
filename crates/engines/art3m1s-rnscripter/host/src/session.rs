@@ -387,7 +387,7 @@ impl Session {
         self.update_pointer(x, y, false);
     }
 
-    fn update_pointer(&mut self, x: i32, y: i32, activate_hover_button: bool) {
+    fn update_pointer(&mut self, x: i32, y: i32, from_motion: bool) {
         if self.paused {
             return;
         }
@@ -402,15 +402,13 @@ impl Session {
             return;
         }
         if self.menu.is_some() {
-            if let Some(Input::Choose(index)) = self.choice_at(x, y) {
+            if from_motion && let Some(Input::Choose(index)) = self.choice_at(x, y) {
                 self.select_menu_row(index);
             }
             return;
         }
         self.set_pointer_position(x, y);
-        if activate_hover_button
-            && let Some(range) = self.vm.hover_activation_range()
-        {
+        if from_motion && let Some(range) = self.vm.hover_activation_range() {
             let id = self.button_at(x, y);
             if let Some(id) = id.filter(|id| range.contains(id)) {
                 self.input.get_or_insert(Input::ButtonHit(id));

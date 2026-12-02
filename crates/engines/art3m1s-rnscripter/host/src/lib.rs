@@ -207,7 +207,7 @@ pub extern "C" fn arns_pointer_move(handle: *mut c_void, x: i32, y: i32) {
     });
 }
 
-/// Refresh hover at a stage position without completing a script button wait.
+/// Refresh game hover at a stage position. Menu selection and script waits are preserved.
 #[unsafe(no_mangle)]
 pub extern "C" fn arns_sync_pointer(handle: *mut c_void, x: i32, y: i32) {
     ffi((), || {
