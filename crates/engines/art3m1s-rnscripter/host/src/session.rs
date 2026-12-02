@@ -779,7 +779,13 @@ impl Session {
                 .pointer
                 .and_then(|[x, y]| self.button_at(x, y))
                 .map(Input::ButtonHit)
-                .or_else(|| self.vm.is_text_button_wait().then_some(Input::Advance)),
+                .or_else(|| {
+                    if self.vm.is_text_button_wait() {
+                        Some(Input::Advance)
+                    } else {
+                        (key == 13).then_some(Input::Button(0))
+                    }
+                }),
             _ => None,
         }
     }

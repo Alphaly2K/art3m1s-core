@@ -25,6 +25,7 @@ def verify_pause(library):
     pause = bind("set_paused", None, handle, ffi.c_bool)
     click = bind("click", None, handle, integer, integer)
     key = bind("key", None, handle, unsigned)
+    key_event = bind("key_event", None, handle, unsigned, ffi.c_bool)
     read = bind("read_rgba", integer, handle, ffi.c_void_p, ffi.c_size_t)
     set_translation = bind("set_translation", integer, handle, ffi.c_char_p)
     pixels = (ffi.c_ubyte * (640 * 480 * 4))()
@@ -64,6 +65,35 @@ def verify_pause(library):
             assert tick(game, 0) == 0
             click(game, 40, 40)
             assert tick(game, 16) == 1 and first_pixel() == "446688ff"
+        finally:
+            close(game)
+
+    with TemporaryDirectory(prefix="rnscripter-button-key-") as directory:
+        (Path(directory) / "0.txt").write_text(
+            "*define\ngame\n*start\nbg #102030,1\nmov %0,99\nbtnwait2 %0\n"
+            "if %0=0 bg #224466,1\ngetenter\nbtnwait %1\n"
+            "if %1=-19 bg #446688,1\nclick\nend\n",
+            encoding="ascii",
+        )
+        game = open_game(os.fsencode(directory))
+        assert game, "could not start RNScripter Host"
+        try:
+            assert tick(game, 0) == 1
+            key_event(game, 13, True)
+            assert tick(game, 0) == 0
+            pause(game, True)
+            pause(game, False)
+            key_event(game, 13, False)
+            assert tick(game, 0) == 0, "release from before pause advanced the wait"
+
+            key_event(game, 13, True)
+            key_event(game, 13, False)
+            assert tick(game, 0) == 1, "Enter with no hovered button did not advance"
+            assert frame(game)[:4].hex() == "224466ff"
+            key_event(game, 13, True)
+            key_event(game, 13, False)
+            assert tick(game, 0) == 1
+            assert frame(game)[:4].hex() == "446688ff"
         finally:
             close(game)
 
