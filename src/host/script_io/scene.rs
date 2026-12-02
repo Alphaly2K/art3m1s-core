@@ -190,6 +190,21 @@ struct SceneProjection {
     shader_caps: u64,
     dirty: bool,
     group_sync_layers: Vec<String>,
+    pending_sync_layer_events: Vec<Event>,
+}
+
+enum QueryCompositor<'a> {
+    Live(&'a Compositor),
+    Projected(Box<Compositor>),
+}
+
+impl QueryCompositor<'_> {
+    fn as_ref(&self) -> &Compositor {
+        match self {
+            Self::Live(compositor) => compositor,
+            Self::Projected(compositor) => compositor,
+        }
+    }
 }
 
 impl SceneProjection {
@@ -335,6 +350,102 @@ impl SceneProjection {
             });
         }
         self.textures.len() < MAX_TEXTURES && rgba_len <= MAX_TEXTURE_BYTES - self.texture_bytes
+    }
+
+    fn query_compositor(&self) -> QueryCompositor<'_> {
+        if self.pending_sync_layer_events.is_empty() {
+            return QueryCompositor::Live(&self.compositor);
+        }
+        let mut projected = Compositor::new();
+        projected.sync_query_scene_from(&self.compositor);
+        for event in &self.pending_sync_layer_events {
+            projected.apply_event(event);
+        }
+        QueryCompositor::Projected(Box::new(projected))
+    }
+
+    fn missing_layer_info_assets(&self, id: Option<&str>) -> Vec<(String, String, String)> {
+        let query = self.query_compositor();
+        let compositor = query.as_ref();
+        let now_ms = compositor.clock_ms();
+        let mut seen = HashSet::new();
+        let mut missing = Vec::new();
+        let mut push_layer = |layer: &crate::compositor::Layer| {
+            let props = crate::compositor::build::resolved_props(layer, now_ms);
+            let needs_dimensions =
+                props.clip_rect().is_none() && (props.width.is_none() || props.height.is_none());
+            if !needs_dimensions {
+                return;
+            }
+            let Some(file) = layer
+                .file
+                .as_deref()
+                .filter(|file| !file.is_empty() && !is_video_layer_texture_name(file))
+            else {
+                return;
+            };
+            if self.textures.contains_key(file) || !seen.insert(file.to_owned()) {
+                return;
+            }
+            let resolved = crate::magic_path::resolve_path(&self.magic_paths, file);
+            missing.push((file.to_owned(), format!("{resolved}.png"), resolved));
+        };
+        if let Some(id) = id {
+            if let Some(layer) = compositor.scene().get(id) {
+                push_layer(layer);
+            }
+        } else {
+            let mut layers: Vec<_> = compositor.scene().all_layers().collect();
+            layers.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+            for layer in layers {
+                push_layer(layer);
+            }
+        }
+        missing
+    }
+
+    fn cache_layer_info_asset(
+        &mut self,
+        key: &str,
+        bytes: Option<&[u8]>,
+        final_attempt: bool,
+    ) -> bool {
+        let image = bytes.and_then(decode_texture);
+        let has_image = image.is_some();
+        let rgba_len = image.as_ref().map_or(0, |image| image.as_raw().len());
+        let fits = self.make_texture_room(rgba_len, [key]);
+        if has_image && fits {
+            let texture = image.and_then(|image| {
+                let (width, height) = image.dimensions();
+                let rgba = image.into_raw().into_boxed_slice();
+                let revision = self
+                    .texture_revision
+                    .checked_add(1)
+                    .filter(|id| *id < emote::EMOTE_TEXTURE_BASE)?;
+                self.texture_revision = revision;
+                self.texture_bytes += rgba.len();
+                Some(Arc::new(FrameTexture {
+                    revision,
+                    width,
+                    height,
+                    rgba,
+                }))
+            });
+            if let Some(texture) = texture {
+                let existing = self.textures.insert(key.to_owned(), Some(texture));
+                if let Some(Some(prev)) = existing {
+                    self.texture_bytes -= prev.rgba.len();
+                }
+                return true;
+            }
+        }
+        if final_attempt && !has_image && fits {
+            let existing = self.textures.insert(key.to_owned(), None);
+            if let Some(Some(prev)) = existing {
+                self.texture_bytes -= prev.rgba.len();
+            }
+        }
+        false
     }
 
     fn layer_info(&self, layer: &crate::compositor::Layer) -> HashMap<String, String> {
@@ -930,18 +1041,48 @@ impl EngineCallbacks for SceneCallbacks {
 
     fn get_layer_info(&self, id: &str) -> Option<HashMap<String, String>> {
         let scene = self.0.lock().unwrap();
-        let layer = scene.compositor.scene().get(id)?;
+        let query = scene.query_compositor();
+        let layer = query.as_ref().scene().get(id)?;
         Some(scene.layer_info(layer))
     }
 
     fn get_layer_info_all(&self) -> Vec<(String, HashMap<String, String>)> {
         let scene = self.0.lock().unwrap();
-        let mut layers: Vec<_> = scene.compositor.scene().all_layers().collect();
+        let query = scene.query_compositor();
+        let mut layers: Vec<_> = query.as_ref().scene().all_layers().collect();
         layers.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         layers
             .into_iter()
             .map(|layer| (layer.id.clone(), scene.layer_info(layer)))
             .collect()
+    }
+
+    fn observe_sync_layer_event(&self, event: &Event) {
+        self.0
+            .lock()
+            .unwrap()
+            .pending_sync_layer_events
+            .push(event.clone());
+    }
+
+    fn clear_sync_layer_events(&self) {
+        self.0.lock().unwrap().pending_sync_layer_events.clear();
+    }
+
+    fn missing_layer_info_assets(&self, id: Option<&str>) -> Vec<(String, String, String)> {
+        self.0.lock().unwrap().missing_layer_info_assets(id)
+    }
+
+    fn cache_layer_info_asset(
+        &self,
+        key: &str,
+        bytes: Option<&[u8]>,
+        final_attempt: bool,
+    ) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .cache_layer_info_asset(key, bytes, final_attempt)
     }
 
     fn debug(&self, _: i32, _: &str, _: bool) {}

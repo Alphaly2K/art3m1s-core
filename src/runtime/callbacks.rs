@@ -529,6 +529,14 @@ impl EngineCallbacks for FfiCallbacks {
         })
     }
 
+    fn observe_sync_layer_event(&self, event: &asb_interpreter::Event) {
+        self.layer_info.lock().unwrap().observe_sync(event);
+    }
+
+    fn clear_sync_layer_events(&self) {
+        self.layer_info.lock().unwrap().clear_sync();
+    }
+
     fn get_font_list(&self, monospace: bool, vertical: bool) -> Vec<String> {
         // Host 经 art3m1s_set_font_list_v1 推送可用字体族；
         // 未推送时返回空列表（脚本读到"无可选字体"，退化安全）。

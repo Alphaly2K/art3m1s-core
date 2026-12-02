@@ -795,6 +795,13 @@ impl Interpreter {
 
     pub fn clear_host_io(&mut self) {
         self.restore_save_queue();
+        {
+            let mut ctx = self.engine_ctx.lock().unwrap();
+            if ctx.has_sync_layer_preview {
+                ctx.has_sync_layer_preview = false;
+                ctx.callbacks.clear_sync_layer_events();
+            }
+        }
         self.io_task = None;
         self.loading_lua.clear();
         self.loading_lua_key = None;
@@ -1227,6 +1234,10 @@ impl Interpreter {
         // route the next boot; the boot script is responsible for resetting
         // its own Lua tables.
         let mut ctx = self.engine_ctx.lock().unwrap();
+        if ctx.has_sync_layer_preview {
+            ctx.has_sync_layer_preview = false;
+            ctx.callbacks.clear_sync_layer_events();
+        }
         ctx.tag_queue.clear();
         ctx.immediate_tag_count = 0;
         ctx.event_handlers.clear();
@@ -1369,6 +1380,30 @@ impl Interpreter {
             // 处理剧情文本
             if instruction.tag == "__text" {
                 let text = instruction.get("text").unwrap_or("").to_string();
+                // In Artemis, bare scenario text is syntactic sugar for
+                // `[print data="..."]` and must pass through `tagFilters.print`
+                // when registered (e.g. multi-language `[lang]` filtering).
+                let mut print_params = HashMap::new();
+                print_params.insert("data".to_string(), text.clone());
+                print_params.insert(
+                    crate::lua_engine::LITERAL_TAG_PARAMS_KEY.to_string(),
+                    "1".to_string(),
+                );
+                let print_instruction = Instruction {
+                    tag: "print".to_string(),
+                    params: print_params,
+                    line: instruction.line,
+                };
+                match self.dispatch_lua_tag_filter_inner(&print_instruction, false)? {
+                    LuaTagFilterDecision::Pending => {
+                        return Ok(ExecutionResult::HostIoPending);
+                    }
+                    LuaTagFilterDecision::Consume => {
+                        self.current_line += 1;
+                        continue;
+                    }
+                    LuaTagFilterDecision::Missing | LuaTagFilterDecision::PassThrough => {}
+                }
                 let result = self.emit_event(Event::ScenarioText {
                     content: text.clone(),
                     inline: false,
@@ -1708,6 +1743,10 @@ impl Interpreter {
                 }
                 let queued = {
                     let mut ctx = self.engine_ctx.lock().unwrap();
+                    if ctx.has_sync_layer_preview {
+                        ctx.has_sync_layer_preview = false;
+                        ctx.callbacks.clear_sync_layer_events();
+                    }
                     if ctx.tag_queue.is_empty() {
                         None
                     } else {
@@ -2596,6 +2635,14 @@ impl Interpreter {
         &mut self,
         instruction: &Instruction,
     ) -> Result<LuaTagFilterDecision> {
+        self.dispatch_lua_tag_filter_inner(instruction, true)
+    }
+
+    fn dispatch_lua_tag_filter_inner(
+        &mut self,
+        instruction: &Instruction,
+        resolve_params: bool,
+    ) -> Result<LuaTagFilterDecision> {
         if let Some(filter) = &self.io_filter {
             if filter.instruction.tag != instruction.tag
                 || filter.instruction.params != instruction.params
@@ -2642,11 +2689,21 @@ impl Interpreter {
 
         // 构造 param 表
         let param_table = self.lua.create_table()?;
-        {
+        if resolve_params {
             let variables = self.variables.lock().unwrap();
             let evaluator = ExpressionEvaluator::new(&variables);
             for (k, v) in params {
+                if k.starts_with("__art3m1s_") {
+                    continue;
+                }
                 param_table.set(k.as_str(), evaluator.resolve_param_str(v)?)?;
+            }
+        } else {
+            for (k, v) in params {
+                if k.starts_with("__art3m1s_") {
+                    continue;
+                }
+                param_table.set(k.as_str(), v.as_str())?;
             }
         }
 
@@ -4826,6 +4883,58 @@ mod tests {
                 }
             }) if reason == "exskip"
         ));
+    }
+
+    #[test]
+    fn scenario_text_runs_through_print_tag_filter_and_skips_empty_filtered_print() {
+        let mut interpreter = filtered_interpreter(
+            r#"
+                local filter = {}
+                function filter.lang(e, p)
+                    e:tag{"var", name="printlang.target", data=p["0"]}
+                    return 1
+                end
+                filter["/lang"] = function(e)
+                    e:tag{"var", name="printlang.target", data="0"}
+                    return 1
+                end
+                function filter.print(e, p)
+                    local lang = e:var("g.language")
+                    local target = e:var("printlang.target")
+                    if target ~= "0" then
+                        p[target] = p.data
+                        if p[lang] == nil then
+                            p.data = nil
+                        else
+                            p.data = p[lang]
+                        end
+                    end
+                    p[1] = "print"
+                    e:tag(p)
+                    return 1
+                end
+                __engine:setTagFilter(filter)
+            "#,
+            "*main\n[var name=\"g.language\" data=\"cn\"]\n[lang ja]「日本語」[/lang]\n[lang en]\"English line\"[/lang]\n[lang cn]「中文台词」[/lang]\n[lang cn]$500 'literal'[/lang]\n",
+        );
+
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured = std::sync::Arc::clone(&emitted);
+        interpreter.set_callback(move |event| {
+            if let Event::ScenarioText { content, .. } = event {
+                captured.lock().unwrap().push(content);
+            }
+            CallbackResult::Continue
+        });
+
+        assert!(matches!(
+            interpreter.run().unwrap(),
+            ExecutionResult::Completed
+        ));
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec!["「中文台词」".to_string(), "$500 'literal'".to_string()]
+        );
     }
 
     #[test]

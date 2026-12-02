@@ -462,6 +462,44 @@ pub fn install(interpreter: &Interpreter) -> Result<()> {
             lua.create_userdata(crate::lua_engine::EmoteLayerApi::new(emote_context.clone(), id, next))
         })?,
     )?;
+    let layer_query_context = ctx.clone();
+    helpers.set(
+        "missing_layer_info_assets",
+        lua.create_function(move |lua, params: mlua::Table| {
+            let id = query_param(&params, "id")?.filter(|value| !value.is_empty());
+            let missing = layer_query_context
+                .lock()
+                .unwrap()
+                .callbacks
+                .missing_layer_info_assets(id.as_deref());
+            if missing.is_empty() {
+                return Ok(None);
+            }
+            let list = lua.create_table_with_capacity(missing.len(), 0)?;
+            for (index, (key, png_candidate, exact_candidate)) in missing.into_iter().enumerate() {
+                let entry = lua.create_table_with_capacity(3, 0)?;
+                entry.raw_set(1, key)?;
+                entry.raw_set(2, png_candidate)?;
+                entry.raw_set(3, exact_candidate)?;
+                list.raw_set(index + 1, entry)?;
+            }
+            Ok(Some(list))
+        })?,
+    )?;
+    let layer_cache_context = ctx.clone();
+    helpers.set(
+        "cache_layer_info_asset",
+        lua.create_function(
+            move |_, (key, data, final_attempt): (String, Option<mlua::String>, bool)| {
+                let bytes = data.as_ref().map(|value| value.as_bytes());
+                Ok(layer_cache_context
+                    .lock()
+                    .unwrap()
+                    .callbacks
+                    .cache_layer_info_asset(&key, bytes.as_deref(), final_attempt))
+            },
+        )?,
+    )?;
     let probe = lua.create_userdata(
         BufferedFile::from_bytes(String::new(), "r", ctx.clone(), vec![])
             .map_err(mlua::Error::external)?,
