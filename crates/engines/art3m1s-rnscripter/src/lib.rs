@@ -152,6 +152,10 @@ fn project_scene<'a, A: FrameAssets>(
         }
     }
     for (position, path) in scene.standing_back_to_front() {
+        let opacity = scene.standing_opacity(position);
+        if opacity == 0 {
+            continue;
+        }
         if let Some(sheet) = scope.image(
             path,
             ImageTransparency::KeyTopLeft,
@@ -167,7 +171,10 @@ fn project_scene<'a, A: FrameAssets>(
                 .standing_baseline(position)
                 .map_or(view.y, |y| y as f32);
             let origin = Vec2::new(center - (width / 2.).trunc(), baseline - height);
-            scope.push(sheet.command(Affine2::from_translation(origin), [1.; 4]));
+            scope.push(sheet.command(
+                Affine2::from_translation(origin),
+                color([255; 3], opacity),
+            ));
         }
     }
     if scene.window_behind_sprites {
