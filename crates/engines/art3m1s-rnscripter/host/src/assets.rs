@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use art3m1s_render::host::{FramePixels, FrameTexture};
@@ -48,6 +48,16 @@ struct GlyphKey {
 enum ImageKey {
     Raster(String, ImageTransparency, u16),
     Text(TextKey),
+}
+
+fn raster_path_key(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    Path::new(&path)
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .to_lowercase()
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -176,7 +186,7 @@ impl Assets {
         screenshot
             .save(&self.files, path)
             .map_err(|error| error.to_string())?;
-        let name = path.replace('\\', "/").to_lowercase();
+        let name = raster_path_key(path);
         self.images
             .borrow_mut()
             .retain(|key, _| !matches!(key, ImageKey::Raster(path, ..) if path == &name));
@@ -408,11 +418,9 @@ impl Assets {
 impl FrameAssets for Assets {
     fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
         let key = match source {
-            ImageSource::Raster(spec) => ImageKey::Raster(
-                spec.path.replace('\\', "/").to_lowercase(),
-                spec.transparency,
-                spec.cells,
-            ),
+            ImageSource::Raster(spec) => {
+                ImageKey::Raster(raster_path_key(spec.path), spec.transparency, spec.cells)
+            }
             ImageSource::Text(sprite) => ImageKey::Text(TextKey::new(sprite)?),
         };
         let mut images = self.images.borrow_mut();
