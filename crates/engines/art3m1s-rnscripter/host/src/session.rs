@@ -641,6 +641,9 @@ impl Session {
     }
 
     fn sprite_sheet(&self, sprite: &rnscripter::Sprite) -> Option<(FrameTexture<'_>, u32, u32)> {
+        if sprite.layer_id().is_some() {
+            return None;
+        }
         let (source, cells) = if let Some(style) = &sprite.multiline_text {
             (ImageSource::Text(sprite), style.colors.len() as u32)
         } else if rnscripter::TextImageSpec::is_tagged(&sprite.image) {

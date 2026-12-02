@@ -202,7 +202,7 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
     }
 
     fn sprite(&mut self, sprite: &Sprite) -> Result<(), String> {
-        if !sprite.visible || sprite.opacity == 0 {
+        if !sprite.visible || sprite.opacity == 0 || sprite.layer_id().is_some() {
             return Ok(());
         }
         let quad = if let Some(style) = &sprite.multiline_text {
