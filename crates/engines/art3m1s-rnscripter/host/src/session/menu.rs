@@ -127,6 +127,7 @@ impl Session {
             SystemRequest::WindowErase => {
                 self.set_skipping(false);
                 self.vm.set_auto_mode(false, self.now);
+                self.vm.set_window_erased(true);
                 self.dialogue_hidden = true;
                 self.dirty = true;
             }
@@ -137,6 +138,7 @@ impl Session {
         if !std::mem::take(&mut self.dialogue_hidden) {
             return false;
         }
+        self.vm.set_window_erased(false);
         self.return_from_menu();
         true
     }
