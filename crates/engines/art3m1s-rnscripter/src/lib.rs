@@ -199,6 +199,9 @@ fn project_scene<'a, A: FrameAssets>(
             scope.push(quad.command(Affine2::from_translation(origin), color(bar.color, 255)));
         }
     }
+    for display in scene.number_displays.values() {
+        scope.sprite(scene, display)?;
+    }
     if !scene.window_behind_sprites {
         scope.text_window(scene)?;
     }
