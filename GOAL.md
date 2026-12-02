@@ -39,7 +39,7 @@
 - RNScripter 读档后在 `loadgosub` 前退出自动播放。VM 回归覆盖读档后等待输入，macOS Metal 回读验证了读档回调根据 `isskip` 进入预期分支。
 - RNScripter 的 `for` 使用经 `intlimit` 限制后的计数器判断循环是否结束。VM 回归覆盖达到上限时存档和恢复，macOS Metal 回读验证了循环进入脚本指定的 `break` 分支。
 - RNScripter 的 `gettag` 支持对白标签中的数值别名和变量引用。VM 回归覆盖对白回调中存档和读档，macOS Metal 回读验证了字面量、别名和变量进入共同分支。
-- RNScripter 的 `bg` 支持别名、变量和字符串表达式指定纯色。脚本回归确认纯色不会触发图片读取，macOS Metal 回读确认了三种取值的背景颜色。
+- RNScripter 的 `bg` 支持别名、变量和字符串表达式指定纯色。脚本回归确认纯色不会触发图片读取，macOS Metal 回读覆盖颜色别名、变量、以颜色字面量开头的拼接表达式和具名颜色。
 - RNScripter 的 `textcolor` 接受颜色字面量和字符串表达式。存档保留已显示对白的颜色。macOS Metal 回读验证了已有字形保留颜色，翻页后仍使用新颜色。 应用长度不同的译文时，行内颜色在译文对应位置切换。macOS 回读确认译文的两个颜色区域。
 - RNScripter 的 `selectcolor` 已接入标准选项和 `cselbtn`，`selectvoice` 通过 Host 混合选项音效。Metal 读回验证了初始高亮、移出选项、鼠标和键盘切换、同名后续选项重置，以及自定义按钮的颜色和脚本跳转。VM 测试验证了读档不重播展开音。签名 macOS 调试包已更新，包内含 RNScripter 播放组件和许可证。
 - RNScripter 的 `mesbox`、`yesnobox` 和 `okcancelbox` 标题及正文共用每游戏翻译。macOS 原生验证了运行中启用在线翻译、界面等待时更新译文、空译文时显示原文以及确认框默认拒绝。
