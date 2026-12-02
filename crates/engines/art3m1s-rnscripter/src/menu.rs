@@ -47,6 +47,7 @@ pub fn project_menu_frame_with_body<'a>(
     );
     Ok(InteractiveFrame {
         frame: scope.frame,
+        filter: scope.filter,
         choice_areas,
     })
 }

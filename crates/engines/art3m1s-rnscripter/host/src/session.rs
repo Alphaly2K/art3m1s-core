@@ -265,6 +265,7 @@ impl Session {
                     &mut self.gpu,
                     &mut self.textures,
                     projection.frame,
+                    projection.filter,
                     self.extent,
                     self.now,
                     scene_changed,

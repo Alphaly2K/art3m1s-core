@@ -3595,6 +3595,7 @@ impl MetalBackend {
             Some(
                 crate::shader::SPRITE_NEAREST_SHADER
                 | crate::shader::SPRITE_RESAMPLE_SHADER
+                | crate::shader::SPRITE_MONOCHROME_SHADER
                 | crate::shader::SPRITE_MOSAIC_SHADER
                 | crate::shader::SPRITE_RULE_REVEAL_SHADER,
             ) => ShaderKind::Sprite,
@@ -4024,6 +4025,7 @@ fn sprite_uniforms(command: &DrawCommand) -> SpriteUniforms {
             crate::shader::SPRITE_MOSAIC_SHADER => {
                 [scalar("block_size", 1.0).round().max(1.0), 0.0, 0.0, 0.0]
             }
+            crate::shader::SPRITE_MONOCHROME_SHADER => [0.0, 2.0, scalar("invert_input", 0.0), 0.0],
             crate::shader::SPRITE_RULE_REVEAL_SHADER => [
                 0.0,
                 1.0,

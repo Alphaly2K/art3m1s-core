@@ -32,7 +32,7 @@ struct SpriteUniforms {
     float4 emote_clip_rect;
     float4 emote_wipe;
     float4 sample_rect;
-    float4 sprite_effect; // mosaic block size, rule enabled, rule progress, soft rule
+    float4 sprite_effect; // mosaic block size, effect mode, parameter, soft rule
 };
 
 struct EffectUniforms {
@@ -128,15 +128,24 @@ fragment float4 sprite_fragment(
             discard_fragment();
         }
     }
-    color.rgb *= uniforms.multiply.xyz;
-    if (uniforms.opacity_flags.y != 0.0) {
-        float gray = dot(color.rgb, float3(0.299, 0.587, 0.114));
-        color.rgb = float3(gray);
+    if (uniforms.sprite_effect.y == 2.0) {
+        float3 rgb = round(color.rgb * 255.0);
+        if (uniforms.sprite_effect.z != 0.0) {
+            rgb = 255.0 - rgb;
+        }
+        float luma = floor(dot(rgb, float3(85.0, 86.0, 85.0)) / 256.0);
+        color.rgb = floor(round(uniforms.multiply.xyz * 255.0) * luma / 256.0) / 255.0;
+    } else {
+        color.rgb *= uniforms.multiply.xyz;
+        if (uniforms.opacity_flags.y != 0.0) {
+            float gray = dot(color.rgb, float3(0.299, 0.587, 0.114));
+            color.rgb = float3(gray);
+        }
     }
     if (uniforms.opacity_flags.z != 0.0) {
         color.rgb = float3(1.0) - color.rgb;
     }
-    if (uniforms.sprite_effect.y > 0.5) {
+    if (uniforms.sprite_effect.y == 1.0) {
         uint2 size = uint2(rule_mask.get_width(), rule_mask.get_height());
         float rule = rule_mask.read(texel_at_uv(in.uv, size)).r;
         float progress = uniforms.sprite_effect.z;

@@ -4,8 +4,12 @@ use std::borrow::Cow;
 
 use art3m1s_render::host::{FramePixels, FrameTexture};
 use art3m1s_render::{Extent2D, TextureId};
-use art3m1s_rnscripter::{FrameAssets, GlyphTexture, ImageSource, project_frame};
-use rnscripter::{DialogueGlyph, ImageTransparency, Program, TextDirection, Vm, Yield};
+use art3m1s_rnscripter::{
+    FrameAssets, GlyphTexture, ImageSource, project_frame, project_interactive_frame,
+};
+use rnscripter::{
+    DialogueGlyph, ImageTransparency, Program, SceneFilter, TextDirection, Vm, Yield,
+};
 
 struct SyntheticAssets;
 
@@ -91,14 +95,23 @@ end
     assert_eq!(extended.transform.translation.to_array(), [36., 58.]);
     assert_eq!(glyph.transform.translation.to_array(), [12., 23.]);
 
+    scene.filter = SceneFilter {
+        monochrome: Some([255, 128, 0]),
+        ..Default::default()
+    };
+    let projected = project_interactive_frame(&scene, size, &SyntheticAssets, &[], None).unwrap();
+    let filter = projected.filter.unwrap();
+    assert_eq!(filter.filter, scene.filter);
+    assert_eq!(filter.prefix_len, 5);
+
     scene.window_behind_sprites = true;
-    let frame = project_frame(&scene, size, &SyntheticAssets).unwrap();
-    assert_eq!(ids(&frame.draw.commands), [1, 2, 3, 5, 6, 4]);
+    let projected = project_interactive_frame(&scene, size, &SyntheticAssets, &[], None).unwrap();
+    assert_eq!(ids(&projected.frame.draw.commands), [1, 2, 3, 5, 6, 4]);
+    assert_eq!(projected.filter.unwrap().prefix_len, 3);
 }
 
 #[test]
 fn translated_standard_choice_uses_the_rendered_label_width_and_original_index() {
-    use art3m1s_rnscripter::project_interactive_frame;
     use rnscripter::Input;
 
     let program = Program::parse(
@@ -153,7 +166,6 @@ end
 
 #[test]
 fn translated_custom_choice_uses_its_script_position_and_button_id() {
-    use art3m1s_rnscripter::project_interactive_frame;
     use rnscripter::Input;
 
     let program = Program::parse(

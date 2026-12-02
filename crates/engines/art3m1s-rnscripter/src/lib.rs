@@ -16,7 +16,7 @@ use art3m1s_render::{
 };
 use glam::{Affine2, Vec2};
 use rnscripter::{
-    Background, Button, DialogueGlyph, ImageSpec, ImageTransparency, Scene, Sprite,
+    Background, Button, DialogueGlyph, ImageSpec, ImageTransparency, Scene, SceneFilter, Sprite,
     StandingPosition, TextDirection, TextImageSpec,
 };
 
@@ -44,7 +44,8 @@ pub trait FrameAssets {
     ) -> Option<GlyphTexture<'_>>;
 }
 
-/// Project a published NScripter scene into the shared rendering representation.
+/// Project the draw commands of a published NScripter scene.
+/// Use `project_interactive_frame` to also obtain the optional scene filter.
 pub fn project_frame<'a>(
     scene: &Scene,
     extent: Extent2D,
@@ -65,8 +66,17 @@ pub fn project_interactive_frame<'a>(
     let (scope, choice_areas) = project_scene(scene, extent, assets, options, focused)?;
     Ok(InteractiveFrame {
         frame: scope.frame,
+        filter: scope.filter,
         choice_areas,
     })
+}
+
+/// Draw the frame clear and its first `prefix_len` commands into an offscreen target.
+/// Composite that result with `filter`, then draw the remaining commands over it.
+#[derive(Clone, Copy)]
+pub struct SceneFilterPass {
+    pub prefix_len: usize,
+    pub filter: SceneFilter,
 }
 
 fn project_scene<'a, A: FrameAssets>(
@@ -87,6 +97,7 @@ fn project_scene<'a, A: FrameAssets>(
             }),
         },
         ids: HashSet::new(),
+        filter: None,
     };
     let view = Vec2::new(extent.width as f32, extent.height as f32);
     if let Background::Image(path) = &scene.background
@@ -129,6 +140,7 @@ fn project_scene<'a, A: FrameAssets>(
         }
     }
     if scene.window_behind_sprites {
+        scope.set_filter(scene.filter);
         scope.extended_sprites(scene)?;
         scope.text_window(scene)?;
     }
@@ -139,6 +151,7 @@ fn project_scene<'a, A: FrameAssets>(
     }
     if !scene.window_behind_sprites {
         scope.extended_sprites(scene)?;
+        scope.set_filter(scene.filter);
     }
     for bar in scene.bars.values() {
         let [x, y, width, height] = bar.rect;
@@ -162,9 +175,17 @@ struct Projection<'a, A> {
     assets: &'a A,
     frame: SceneFrame<'a>,
     ids: HashSet<TextureId>,
+    filter: Option<SceneFilterPass>,
 }
 
 impl<'a, A: FrameAssets> Projection<'a, A> {
+    fn set_filter(&mut self, filter: SceneFilter) {
+        self.filter = (!filter.is_identity()).then_some(SceneFilterPass {
+            prefix_len: self.frame.draw.commands.len(),
+            filter,
+        });
+    }
+
     fn image(
         &mut self,
         path: &str,

@@ -23,8 +23,10 @@ impl ChoiceArea {
     }
 }
 
+/// A scene projection with an optional filter pass and script-space choice hit areas.
 pub struct InteractiveFrame<'a> {
     pub frame: SceneFrame<'a>,
+    pub filter: Option<super::SceneFilterPass>,
     pub choice_areas: Vec<ChoiceArea>,
 }
 

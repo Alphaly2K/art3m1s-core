@@ -1,13 +1,13 @@
 # RNScripter scene adapter
 
-This standalone crate projects a published RNScripter scene into the Art3m1s shared draw format. Supply decoded images and rasterized glyphs through `FrameAssets`. The Host supplies the target and submits the returned frame with the shared renderer.
+This standalone crate projects a published RNScripter scene into the Art3m1s shared draw format. Supply decoded images and rasterized glyphs through `FrameAssets`. The Host supplies the target and submits the returned frame with the shared renderer. Use `project_interactive_frame` for scene filters and choice hit areas. Apply a returned filter to the composited prefix before drawing the remaining commands.
 
 From the Art3m1s Core repository root, point `RNSCRIPTER_SOURCE` to a Git repository containing the pinned RNScripter revision. Then run:
 
 ```sh
 adapter=crates/engines/art3m1s-rnscripter
 git clone "$RNSCRIPTER_SOURCE" "$adapter/rnscripter"
-git -C "$adapter/rnscripter" checkout --detach 98ef85e4290f1dca33e4159a15a6012797c2bb83
+git -C "$adapter/rnscripter" checkout --detach 8d76d645f61e38ae4a6048bcee8bccc9f316e9a9
 cargo test --locked --manifest-path "$adapter/Cargo.toml"
 ```
 

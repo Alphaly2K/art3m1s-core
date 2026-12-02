@@ -22,6 +22,10 @@ pub const SPRITE_RESAMPLE_SHADER: &str = "sprite-resample";
 /// `block_size` value is the side length in source pixels, rounded to at least 1.
 /// Available on Metal.
 pub const SPRITE_MOSAIC_SHADER: &str = "sprite-mosaic";
+/// Tint an eight-bit luminance sample with the draw command's RGB multiplier.
+/// Set `invert_input` to 1 to invert source RGB before converting to monochrome.
+/// Available on Metal.
+pub const SPRITE_MONOCHROME_SHADER: &str = "sprite-monochrome";
 /// Reveal a sprite with the red channel of `mask_texture`. `progress` is in
 /// `[0, 1]`. Set `soft` to 1 for gradual coverage or leave it at 0 for a cutoff.
 /// Available on Metal.
