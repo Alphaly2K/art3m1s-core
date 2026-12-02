@@ -41,6 +41,10 @@ pub struct GlyphTexture<'a> {
 /// until the next projection. Each distinct live texture needs a stable, nonzero ID.
 pub trait FrameAssets {
     fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>>;
+    /// Choose the default script font for dialogue and captions. Hosts may supply their own.
+    fn dialogue_font<'a>(&self, script_font: Option<&'a str>) -> Option<&'a str> {
+        script_font
+    }
     fn glyph(
         &self,
         glyph: DialogueGlyph<'_>,
@@ -381,7 +385,12 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
                 }
                 _ => {}
             }
+            let dialogue_font = self.assets.dialogue_font(scene.dialogue_font.as_deref());
             scene.position_dialogue(|glyph| {
+                let glyph = DialogueGlyph {
+                    font: glyph.font.or(dialogue_font),
+                    ..glyph
+                };
                 if let Some(texture) = self.assets.glyph(glyph, scene.text_direction, window.bold)
                     && let Some(quad) = self.bind(texture.texture, 1, 0)
                 {

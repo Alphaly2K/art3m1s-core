@@ -46,6 +46,22 @@ impl Playback {
         }
     }
 
+    pub(crate) fn set_wave_enabled(&self, enabled: bool) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.wave_enabled = enabled;
+        }
+    }
+
+    pub(crate) fn set_wave_volume(&self, percent: u8) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.wave_volume = percent.min(100);
+        }
+    }
+
+    pub(crate) fn wave_volume(&self) -> u8 {
+        self.mixer.lock().map_or(100, |mixer| mixer.wave_volume)
+    }
+
     pub(crate) fn voice_playing(&self) -> bool {
         self.mixer
             .lock()
@@ -294,6 +310,8 @@ struct Mixer {
     interface: Option<Track>,
     legacy_wave: Option<Track>,
     gain: [f32; 3],
+    wave_enabled: bool,
+    wave_volume: u8,
     paused: bool,
 }
 
@@ -307,6 +325,8 @@ impl Mixer {
             interface: None,
             legacy_wave: None,
             gain: [1.0; 3],
+            wave_enabled: true,
+            wave_volume: 100,
             paused: false,
         }
     }
@@ -328,16 +348,24 @@ impl Mixer {
             let (written, _) = intro.mix(output, effect_gain);
             body.mix(&mut output[written..], effect_gain);
         }
+        let wave_gain = if self.wave_enabled {
+            f32::from(self.wave_volume) / 100.0
+        } else {
+            0.0
+        };
+        let effect_gain = gain[AudioBus::Effects.index()] * wave_gain;
         for slot in [&mut self.interface, &mut self.legacy_wave] {
             if slot
                 .as_mut()
-                .is_some_and(|track| !track.mix(output, gain[AudioBus::Effects.index()]).1)
+                .is_some_and(|track| !track.mix(output, effect_gain).1)
             {
                 *slot = None;
             }
         }
-        self.waves
-            .retain(|&channel, track| track.mix(output, gain[wave_bus(channel).index()]).1);
+        self.waves.retain(|&channel, track| {
+            let channel_gain = track.gain.unwrap_or(gain[wave_bus(channel).index()]);
+            track.mix(output, channel_gain * wave_gain).1
+        });
         for sample in output {
             *sample = sample.clamp(-1.0, 1.0);
         }
@@ -436,7 +464,6 @@ impl Track {
     }
 
     fn mix(&mut self, output: &mut [f32], gain: f32) -> (usize, bool) {
-        let gain = self.gain.unwrap_or(gain);
         let mut written = 0;
         while written < output.len() {
             if self.cursor == self.samples.len() {
@@ -612,6 +639,50 @@ mod tests {
         sample.fill(0.0);
         mixer.mix(&mut sample);
         assert_eq!(sample, [0.125]);
+    }
+
+    #[test]
+    fn wave_controls_scale_voice_and_effects_with_their_script_gains() {
+        let playback = Playback::new();
+        assert_eq!(playback.wave_volume(), 100);
+        let track = |sample| Track::new(vec![sample], true, 0);
+        {
+            let mut mixer = playback.mixer.lock().unwrap();
+            mixer.gain[AudioBus::Music.index()] = 0.5;
+            mixer.gain[AudioBus::Voice.index()] = 0.25;
+            mixer.gain[AudioBus::Effects.index()] = 0.5;
+            mixer.bgm = Some(track(0.125));
+            mixer.loop_bgm = Some((Track::new(vec![0.125], false, 0), track(0.25)));
+            mixer.waves.insert(0, track(0.25));
+            mixer.waves.insert(1, track(0.125));
+            mixer.waves.insert(2, track(0.25));
+            mixer.waves.get_mut(&2).unwrap().gain = Some(0.75);
+            mixer.legacy_wave = Some(track(0.125));
+            mixer.interface = Some(track(0.0625));
+        }
+        let mix = || {
+            let mut sample = [0.0];
+            playback.mixer.lock().unwrap().mix(&mut sample);
+            sample[0]
+        };
+        assert_eq!(mix(), 0.53125);
+        playback.set_wave_volume(50);
+        assert_eq!(playback.wave_volume(), 50);
+        assert_eq!(mix(), 0.390625);
+
+        playback.set_wave_enabled(false);
+        playback.mixer.lock().unwrap().interface = Some(Track::new(vec![0.25], false, 0));
+        assert_eq!(mix(), 0.1875);
+        assert!(playback.mixer.lock().unwrap().interface.is_none());
+        assert_eq!(playback.wave_volume(), 50);
+
+        playback.set_wave_enabled(true);
+        assert_eq!(mix(), 0.375);
+        playback.set_wave_volume(0);
+        assert_eq!(mix(), 0.1875);
+        playback.set_wave_volume(200);
+        assert_eq!(playback.wave_volume(), 100);
+        assert_eq!(mix(), 0.5625);
     }
 
     #[test]

@@ -155,6 +155,7 @@ impl<A: FrameAssets> Projection<'_, A> {
         clip: Option<[i32; 4]>,
     ) -> Caption {
         let mut caption = Caption::default();
+        let font = self.assets.dialogue_font(font);
         let axis = direction.inline_axis();
         let _ = window.position_text(label, [0, 0], direction, |character, origin| {
             if let Some([_, top, _, height]) = clip

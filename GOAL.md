@@ -40,7 +40,7 @@
 - RNScripter 的 `for` 使用经 `intlimit` 限制后的计数器判断循环是否结束。VM 回归覆盖达到上限时存档和恢复，macOS Metal 回读验证了循环进入脚本指定的 `break` 分支。
 - RNScripter 的 `gettag` 支持对白标签中的数值别名和变量引用。VM 回归覆盖对白回调中存档和读档，macOS Metal 回读验证了字面量、别名和变量进入共同分支。
 - RNScripter 的 `repaint` 会在后续脚本执行前呈现暂存的图层，并保留对白窗口状态。macOS Metal 回读验证了重绘帧以及下一条指令清除精灵后的画面。公开版《Narcissu》声音模式的脚本验证覆盖 12 首曲目的播放请求和返回标题。
-- RNScripter 的 macOS Host 可用 F10 打开脚本定义的多级菜单。原生 Flutter 集成验证覆盖进入点击设置、选择 `CLICKPAGE` 或 `CLICKDEF`、逐级返回，以及两种模式下的对白、翻页和独立 `click` 等待。字体和音效音量菜单由独立 SDL Host 提供，嵌入式 Host 仍待接入。
+- RNScripter 的 macOS Host 可用 F10 打开脚本定义的多级菜单。原生 Flutter 集成验证覆盖进入点击设置、选择 `CLICKPAGE` 或 `CLICKDEF`、逐级返回，以及两种模式下的对白、翻页和独立 `click` 等待。内嵌菜单也提供系统字体分页、恢复默认字体、音效开关和音效音量。Metal 回读覆盖 10% 音量步进、返回时恢复焦点、切换对白译文字体、保留脚本指定的注音字体以及恢复原字形。混音测试覆盖玩家音效音量与脚本音量叠加、静音继续推进播放和 BGM 音量。字体与音效设置随当前播放会话保留。
 - RNScripter 的 `bar`、`selectcolor` 和 `menuselectcolor` 支持字符串表达式指定颜色。存档测试覆盖变量、别名和拼接。macOS Metal 回读覆盖进度条及选项的普通和高亮颜色。
 - RNScripter 的 `bg` 支持别名、变量和字符串表达式指定纯色。脚本回归确认纯色不会触发图片读取，macOS Metal 回读覆盖颜色别名、变量、以颜色字面量开头的拼接表达式和具名颜色。
 - RNScripter 的 `textcolor` 接受颜色字面量和字符串表达式。存档保留已显示对白的颜色。macOS Metal 回读验证了已有字形保留颜色，翻页后仍使用新颜色。 应用长度不同的译文时，行内颜色在译文对应位置切换。macOS 回读确认译文的两个颜色区域。

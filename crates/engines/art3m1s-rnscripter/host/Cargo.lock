@@ -89,6 +89,7 @@ dependencies = [
  "cpal",
  "fontdue",
  "objc2",
+ "objc2-core-foundation",
  "rnscripter",
  "serde_json",
  "symphonia",

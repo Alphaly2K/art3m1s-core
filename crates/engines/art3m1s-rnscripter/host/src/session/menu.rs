@@ -4,15 +4,27 @@ use art3m1s_rnscripter::MenuRow;
 use rnscripter::host_menu::{MenuAction, MenuConfirmation, MenuModal};
 use rnscripter::{AudioEvent, Input, MenuBarAction, MenuBarEntry, MenuSound, SystemRequest};
 
-use super::{MenuContent, Session, Wait};
+use super::{MenuContent, ScriptPanel, Session, Wait};
+
+const FONTS_PER_PAGE: usize = 8;
+const DEFAULT_FONT: usize = 0;
+const PREVIOUS_FONT_PAGE: usize = 1;
+const NEXT_FONT_PAGE: usize = 2;
+const FIRST_FONT_FAMILY: usize = 3;
 
 impl Session {
     pub(super) fn translate_menu_labels(&self, menu: &MenuModal) -> Vec<Option<String>> {
         let has_right_menu = self.vm.right_menu().is_some_and(|items| !items.is_empty());
+        let has_script_menu = matches!(self.menu_content, MenuContent::ScriptMenu(_));
+        if !has_right_menu && !has_script_menu {
+            return Vec::new();
+        }
         let mut translation = self.translation.lock().unwrap();
         (0..menu.labels().len())
             .map(|index| match menu.action(index) {
-                Some(MenuAction::ScriptEntry(_)) => translation.lookup(menu.source_label(index)?),
+                Some(MenuAction::ScriptEntry(_)) if has_script_menu => {
+                    translation.lookup(menu.source_label(index)?)
+                }
                 Some(MenuAction::System(_)) if has_right_menu => {
                     translation.lookup(menu.source_label(index)?)
                 }
@@ -63,7 +75,7 @@ impl Session {
                     return;
                 }
             }
-            MenuContent::ScriptVersion { path, entry } => {
+            MenuContent::ScriptPanel { path, entry, .. } => {
                 if self.show_script_menu(path.clone(), Some(*entry)) {
                     return;
                 }
@@ -157,19 +169,116 @@ impl Session {
             MenuBarAction::Fullscreen(enabled) => {
                 self.activate_menu_system(SystemRequest::Fullscreen(*enabled))
             }
-            MenuBarAction::Version => {
-                let path = path.clone();
-                let menu = MenuModal::message("RNScripter", self.vm.version_text().unwrap_or(""));
-                self.show_menu(menu);
-                self.menu_content = MenuContent::ScriptVersion { path, entry: index };
-            }
+            MenuBarAction::WaveEnabled(enabled) => self.audio.set_wave_enabled(*enabled),
             action => {
-                if let Some(mode) = action.click_mode() {
+                if let Some(panel) = script_panel(action) {
+                    self.show_script_panel(path.clone(), index, panel, 0);
+                } else if let Some(mode) = action.click_mode() {
                     self.vm.set_click_mode(mode);
                 } else if let Some(speed) = action.text_speed() {
                     self.vm.set_text_speed(speed);
                 }
             }
+        }
+    }
+
+    fn show_script_panel(
+        &mut self,
+        path: Vec<usize>,
+        entry: usize,
+        panel: ScriptPanel,
+        selected: usize,
+    ) {
+        let mut menu = match panel {
+            ScriptPanel::Version => {
+                MenuModal::message("RNScripter", self.vm.version_text().unwrap_or(""))
+            }
+            ScriptPanel::WaveVolume => {
+                let percent = self.audio.wave_volume();
+                let lower = format!("Lower wave volume ({percent}%)");
+                let raise = format!("Raise wave volume ({percent}%)");
+                MenuModal::script_entries([(0, lower.as_str()), (1, raise.as_str())], false)
+            }
+            ScriptPanel::Fonts { page } => {
+                let families = self
+                    .script_font_families
+                    .get_or_insert_with(|| self.assets.system_font_families());
+                let first = page * FONTS_PER_PAGE;
+                let mut rows = vec![(DEFAULT_FONT, "Default font")];
+                rows.extend(
+                    families
+                        .iter()
+                        .enumerate()
+                        .skip(first)
+                        .take(FONTS_PER_PAGE)
+                        .map(|(index, family)| (FIRST_FONT_FAMILY + index, family.as_str())),
+                );
+                if page > 0 {
+                    rows.push((PREVIOUS_FONT_PAGE, "Previous page"));
+                }
+                if first + FONTS_PER_PAGE < families.len() {
+                    rows.push((NEXT_FONT_PAGE, "Next page"));
+                }
+                MenuModal::script_entries(rows, false)
+            }
+        };
+        menu.select(selected);
+        self.show_menu(menu);
+        self.menu_content = MenuContent::ScriptPanel { path, entry, panel };
+    }
+
+    fn activate_script_panel_item(&mut self, item: usize) {
+        let MenuContent::ScriptPanel { path, entry, panel } = &self.menu_content else {
+            return;
+        };
+        match *panel {
+            ScriptPanel::Version => {}
+            ScriptPanel::WaveVolume => {
+                let (step, selected) = match item {
+                    0 => (-10, 0),
+                    1 => (10, 1),
+                    _ => return,
+                };
+                let percent = self
+                    .audio
+                    .wave_volume()
+                    .saturating_add_signed(step)
+                    .min(100);
+                self.audio.set_wave_volume(percent);
+                self.show_script_panel(path.clone(), *entry, *panel, selected);
+            }
+            ScriptPanel::Fonts { page } => match item {
+                PREVIOUS_FONT_PAGE if page > 0 => self.show_script_panel(
+                    path.clone(),
+                    *entry,
+                    ScriptPanel::Fonts { page: page - 1 },
+                    0,
+                ),
+                NEXT_FONT_PAGE => self.show_script_panel(
+                    path.clone(),
+                    *entry,
+                    ScriptPanel::Fonts { page: page + 1 },
+                    0,
+                ),
+                _ => {
+                    let family = if item == DEFAULT_FONT {
+                        None
+                    } else {
+                        let Some(family) =
+                            self.script_font_families.as_ref().and_then(|families| {
+                                families.get(item.checked_sub(FIRST_FONT_FAMILY)?)
+                            })
+                        else {
+                            return;
+                        };
+                        Some(family.as_str())
+                    };
+                    match self.assets.set_player_font(family) {
+                        Ok(()) => self.return_from_menu(),
+                        Err(error) => crate::report_error(&error),
+                    }
+                }
+            },
         }
     }
 
@@ -327,7 +436,13 @@ impl Session {
         }
         match action {
             MenuAction::System(request) => self.activate_menu_system(request),
-            MenuAction::ScriptEntry(index) => self.activate_script_entry(index),
+            MenuAction::ScriptEntry(index) => {
+                if matches!(self.menu_content, MenuContent::ScriptPanel { .. }) {
+                    self.activate_script_panel_item(index);
+                } else {
+                    self.activate_script_entry(index);
+                }
+            }
             MenuAction::SlotPage { saving, page } => self.show_slots(saving, page),
             MenuAction::History(index) => self.show_history(index),
             MenuAction::Confirm(action) => self.show_menu(MenuModal::confirm(action)),
@@ -389,7 +504,24 @@ fn supported_script_action(action: &MenuBarAction) -> bool {
         MenuBarAction::Submenu(children) => children
             .iter()
             .any(|entry| supported_script_action(&entry.action)),
-        MenuBarAction::System(_) | MenuBarAction::Fullscreen(_) | MenuBarAction::Version => true,
-        _ => action.click_mode().is_some() || action.text_speed().is_some(),
+        MenuBarAction::System(_) | MenuBarAction::Fullscreen(_) | MenuBarAction::WaveEnabled(_) => {
+            true
+        }
+        _ => {
+            script_panel(action).is_some()
+                || action.click_mode().is_some()
+                || action.text_speed().is_some()
+        }
+    }
+}
+
+fn script_panel(action: &MenuBarAction) -> Option<ScriptPanel> {
+    match action {
+        MenuBarAction::Version => Some(ScriptPanel::Version),
+        MenuBarAction::WaveVolume => Some(ScriptPanel::WaveVolume),
+        MenuBarAction::Font => Some(ScriptPanel::Fonts { page: 0 }),
+        MenuBarAction::Other(command) if command == "DWAVEVOLUME" => Some(ScriptPanel::WaveVolume),
+        MenuBarAction::Other(command) if command == "FONT" => Some(ScriptPanel::Fonts { page: 0 }),
+        _ => None,
     }
 }

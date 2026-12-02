@@ -50,9 +50,20 @@ enum MenuContent {
     Standard,
     ScriptPrompt,
     ScriptMenu(Vec<usize>),
-    ScriptVersion { path: Vec<usize>, entry: usize },
+    ScriptPanel {
+        path: Vec<usize>,
+        entry: usize,
+        panel: ScriptPanel,
+    },
     SaveSlots { saving: bool, page: usize },
     History(usize),
+}
+
+#[derive(Clone, Copy)]
+enum ScriptPanel {
+    Version,
+    WaveVolume,
+    Fonts { page: usize },
 }
 
 pub(crate) struct Session {
@@ -80,6 +91,7 @@ pub(crate) struct Session {
     release_pending: [bool; 3],
     menu: Option<MenuModal>,
     menu_content: MenuContent,
+    script_font_families: Option<Vec<String>>,
     dialogue_hidden: bool,
     fullscreen_request: Option<bool>,
     skip_at: Option<u64>,
@@ -138,6 +150,7 @@ impl Session {
             release_pending: [false; 3],
             menu: None,
             menu_content: MenuContent::Standard,
+            script_font_families: None,
             dialogue_hidden: false,
             fullscreen_request: None,
             skip_at: None,

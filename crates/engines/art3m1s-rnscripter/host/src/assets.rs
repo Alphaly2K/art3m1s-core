@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod system_fonts;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use art3m1s_render::host::{FramePixels, FrameTexture};
 use art3m1s_render::{Extent2D, TextureId};
 use art3m1s_rnscripter::{FrameAssets, GlyphTexture, ImageSource};
-use fontdue::{Font, FontSettings};
+use fontdue::{Font, FontSettings, Metrics};
 use rnscripter::host_io;
 use rnscripter::{
     Background, DialogueGlyph, ImageSpec, ImageTransparency, Sprite, TextDirection, TextImageSpec,
@@ -18,6 +21,7 @@ use rnscripter::{
 };
 
 use crate::translation::Translation;
+use system_fonts::SystemFont;
 
 const SYSTEM_FONT_PATHS: [&str; 4] = [
     "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
@@ -41,6 +45,21 @@ fn system_fonts() -> impl Iterator<Item = &'static Arc<Font>> {
                 })
                 .as_ref()
         })
+}
+
+enum ScriptFont {
+    File(Font),
+    System(SystemFont),
+}
+
+impl ScriptFont {
+    fn rasterize(&self, character: char, size: f32) -> Option<(Metrics, Vec<u8>)> {
+        match self {
+            Self::File(font) => (font.lookup_glyph_index(character) != 0)
+                .then(|| font.rasterize(character, size)),
+            Self::System(font) => font.rasterize(character, size),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -142,7 +161,8 @@ pub(crate) struct Assets {
     next_texture: Cell<u64>,
     images: RefCell<HashMap<ImageKey, Option<Raster>>>,
     glyphs: RefCell<HashMap<GlyphKey, Option<(Raster, [i32; 2])>>>,
-    fonts: RefCell<HashMap<String, Option<Arc<Font>>>>,
+    fonts: RefCell<HashMap<String, Option<Rc<ScriptFont>>>>,
+    player_font: RefCell<Option<SystemFont>>,
     fallback: Arc<Font>,
 }
 
@@ -163,6 +183,7 @@ impl Assets {
             images: RefCell::default(),
             glyphs: RefCell::default(),
             fonts: RefCell::default(),
+            player_font: RefCell::default(),
             fallback,
         })
     }
@@ -177,6 +198,24 @@ impl Assets {
             self.fonts.borrow_mut().clear();
             self.glyphs.borrow_mut().clear();
         }
+        Ok(())
+    }
+
+    pub(crate) fn system_font_families(&self) -> Vec<String> {
+        system_fonts::families()
+    }
+
+    pub(crate) fn set_player_font(&self, family: Option<&str>) -> Result<(), String> {
+        let font = family
+            .map(|name| {
+                SystemFont::load(name).ok_or_else(|| format!("Could not open font {name:?}"))
+            })
+            .transpose()?;
+        *self.player_font.borrow_mut() = font;
+        self.glyphs.borrow_mut().clear();
+        self.images
+            .borrow_mut()
+            .retain(|key, _| matches!(key, ImageKey::Raster(..)));
         Ok(())
     }
 
@@ -228,39 +267,52 @@ impl Assets {
         Some(self.raster(rgba.width(), rgba.height(), rgba.into_raw()))
     }
 
-    fn font(&self, name: Option<&str>) -> Arc<Font> {
-        let Some(name) = name else {
-            return Arc::clone(&self.fallback);
-        };
+    fn script_font(&self, name: &str) -> Option<Rc<ScriptFont>> {
         let mut fonts = self.fonts.borrow_mut();
-        let font = fonts.entry(name.to_owned()).or_insert_with(|| {
-            let load = |path: &str| {
-                Font::from_bytes(self.files.read(path).ok()?, FontSettings::default()).ok()
-            };
-            load(name)
-                .or_else(|| {
-                    if Path::new(name).extension().is_some() {
-                        return None;
-                    }
-                    ["ttf", "otf", "ttc"]
-                        .into_iter()
-                        .find_map(|extension| load(&format!("{name}.{extension}")))
-                })
-                .map(Arc::new)
-        });
-        font.clone().unwrap_or_else(|| Arc::clone(&self.fallback))
+        fonts
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                let load = |path: &str| {
+                    Font::from_bytes(self.files.read(path).ok()?, FontSettings::default()).ok()
+                };
+                load(name)
+                    .or_else(|| {
+                        if Path::new(name).extension().is_some() {
+                            return None;
+                        }
+                        ["ttf", "otf", "ttc"]
+                            .into_iter()
+                            .find_map(|extension| load(&format!("{name}.{extension}")))
+                    })
+                    .map(ScriptFont::File)
+                    .or_else(|| SystemFont::load(name).map(ScriptFont::System))
+                    .map(Rc::new)
+            })
+            .clone()
     }
 
     fn raster_glyph(&self, key: &GlyphKey) -> Option<(Raster, [i32; 2])> {
         let [font_width, font_height] = key.size.map(i32::from);
-        let font = self.font(key.font.as_deref());
-        let has_glyph = |font: &&Arc<Font>| font.lookup_glyph_index(key.character) != 0;
-        let font = [&font, &self.fallback]
-            .into_iter()
-            .find(has_glyph)
-            .or_else(|| system_fonts().find(has_glyph))
-            .unwrap_or(&self.fallback);
-        let (metrics, mask) = font.rasterize(key.character, font_height as f32);
+        let size = font_height as f32;
+        let script_font = key.font.as_deref().and_then(|name| self.script_font(name));
+        let selected = match script_font.as_deref() {
+            Some(font) => font.rasterize(key.character, size),
+            None => self
+                .player_font
+                .borrow()
+                .as_ref()
+                .and_then(|font| font.rasterize(key.character, size)),
+        };
+        let (metrics, mask) = selected.unwrap_or_else(|| {
+            let mut font = &self.fallback;
+            if font.lookup_glyph_index(key.character) == 0
+                && let Some(system) =
+                    system_fonts().find(|font| font.lookup_glyph_index(key.character) != 0)
+            {
+                font = system;
+            }
+            font.rasterize(key.character, size)
+        });
         if metrics.width == 0 || metrics.height == 0 {
             return None;
         }
@@ -499,6 +551,14 @@ impl Assets {
 impl FrameAssets for Assets {
     fn image(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
         self.get_image(source, true)
+    }
+
+    fn dialogue_font<'a>(&self, script_font: Option<&'a str>) -> Option<&'a str> {
+        if self.player_font.borrow().is_some() {
+            None
+        } else {
+            script_font
+        }
     }
 
     fn glyph(
