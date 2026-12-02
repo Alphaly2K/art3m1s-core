@@ -12,11 +12,9 @@ impl Session {
             return Vec::new();
         }
         let mut translation = self.translation.lock().unwrap();
-        menu.labels()
-            .iter()
-            .enumerate()
-            .map(|(index, caption)| match menu.action(index) {
-                Some(MenuAction::System(_)) => translation.lookup(caption),
+        (0..menu.labels().len())
+            .map(|index| match menu.action(index) {
+                Some(MenuAction::System(_)) => translation.lookup(menu.source_label(index)?),
                 _ => None,
             })
             .collect()
