@@ -17,8 +17,8 @@ use crate::draw::{
     TextureInfo, TextureProvider,
 };
 use crate::hlsl::{
-    CompiledShader, ShaderCompiler, ShaderRegistry, ShaderResourceKind, ShaderRuntimeParameters,
-    ShaderTexture,
+    CompiledShader, ShaderAddress, ShaderCompiler, ShaderFilter, ShaderRegistry,
+    ShaderResourceKind, ShaderRuntimeParameters, ShaderSampler, ShaderTexture,
 };
 use crate::post_process::{PostProcessPass, PostProcessPipeline, RenderDimensions, UpscaleMode};
 use objc2::msg_send;
@@ -33,15 +33,15 @@ use objc2_metal::{
     MTLDevice, MTLFunction, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
     MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSamplerAddressMode,
-    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLScissorRect, MTLSize,
-    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
-    MTLTextureUsage, MTLViewport,
+    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
+    MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 mod core_video;
-mod projected;
 #[cfg(all(target_os = "macos", feature = "metal-dxvk"))]
 mod dxvk;
+mod projected;
 #[cfg(all(target_os = "macos", feature = "gl"))]
 use super::gl::MetalEffectDraw;
 use std::cell::Cell;
@@ -214,6 +214,7 @@ struct MetalShader {
     _library: Retained<ProtocolObject<dyn MTLLibrary>>,
     function: Function,
     compiled: CompiledShader,
+    samplers: HashMap<u32, Retained<ProtocolObject<dyn MTLSamplerState>>>,
 }
 
 struct MetalBuffer {
@@ -1371,6 +1372,35 @@ fn create_sampler(
         .ok_or_else(|| "failed to create Metal sampler".to_string())
 }
 
+fn create_runtime_sampler(
+    device: &ProtocolObject<dyn MTLDevice>,
+    state: ShaderSampler,
+) -> Result<Retained<ProtocolObject<dyn MTLSamplerState>>, String> {
+    let filter = |filter| match filter {
+        ShaderFilter::Point => MTLSamplerMinMagFilter::Nearest,
+        ShaderFilter::Linear => MTLSamplerMinMagFilter::Linear,
+    };
+    let address = |address| match address {
+        ShaderAddress::Clamp => MTLSamplerAddressMode::ClampToEdge,
+        ShaderAddress::Wrap => MTLSamplerAddressMode::Repeat,
+        ShaderAddress::Mirror => MTLSamplerAddressMode::MirrorRepeat,
+        ShaderAddress::Border => MTLSamplerAddressMode::ClampToZero,
+    };
+    let desc = MTLSamplerDescriptor::new();
+    desc.setMinFilter(filter(state.min));
+    desc.setMagFilter(filter(state.mag));
+    desc.setSAddressMode(address(state.address_u));
+    desc.setTAddressMode(address(state.address_v));
+    desc.setMipFilter(match state.mip {
+        None => MTLSamplerMipFilter::NotMipmapped,
+        Some(ShaderFilter::Point) => MTLSamplerMipFilter::Nearest,
+        Some(ShaderFilter::Linear) => MTLSamplerMipFilter::Linear,
+    });
+    device
+        .newSamplerStateWithDescriptor(&desc)
+        .ok_or_else(|| "failed to create Metal runtime sampler".to_owned())
+}
+
 fn texture_data_bytes<'a>(data: &'a TextureData<'a>) -> Option<&'a [u8]> {
     match data {
         TextureData::Uninitialized => None,
@@ -2506,8 +2536,17 @@ impl GpuBackend for MetalBackend {
                 ),
             )
         })?;
+        let samplers = compiled
+            .samplers
+            .iter()
+            .map(|(&binding, &state)| {
+                create_runtime_sampler(&self.device, state).map(|sampler| (binding, sampler))
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|error| ShaderCompileError::new(name, error))?;
         let shader = MetalShader {
             _library: library,
+            samplers,
             function,
             compiled,
         };
@@ -3409,7 +3448,7 @@ impl MetalBackend {
                                 resource.binding as usize,
                             ),
                         ShaderResourceKind::Sampler => encoder.setFragmentSamplerState_atIndex(
-                            Some(sampler),
+                            Some(shader.samplers.get(&resource.binding).unwrap_or(sampler)),
                             resource.binding as usize,
                         ),
                         ShaderResourceKind::UniformBuffer => {}
@@ -4332,6 +4371,68 @@ mod tests {
                 width: 40,
                 height: 20,
             })
+        );
+    }
+
+    #[test]
+    fn native_metal_hlsl_uses_declared_textures_and_sampler_states() {
+        let extent = Extent2D::new(1, 1);
+        let mut backend = match MetalBackend::new(1, 1) {
+            Ok(backend) => backend,
+            Err(error) if error == "Metal system device is unavailable" => return,
+            Err(error) => panic!("{error}"),
+        };
+        let source = backend
+            .upload_rgba("fore", 1, 1, &[64, 0, 0, 255])
+            .unwrap()
+            .0;
+        let user = backend
+            .upload_rgba("user", 2, 1, &[32, 0, 0, 255, 224, 0, 0, 255])
+            .unwrap()
+            .0;
+        backend
+            .register_hlsl_shader(
+                "sampler-states",
+                br#"
+texture textureFore;
+texture textureUser;
+sampler samplerFore = sampler_state {
+    Texture = <textureUser>;
+    MinFilter = LINEAR;
+    MagFilter = POINT;
+    AddressU = WRAP;
+};
+sampler smooth = sampler_state {
+    texture = <textureUser>;
+    MinFilter = POINT;
+    MagFilter = LINEAR;
+    AddressU = CLAMP;
+};
+sampler original = sampler_state { Texture = <textureFore>; };
+void ps() {
+    result = float4(tex2D(samplerFore, float2(1.4, 0.5)).r,
+                    tex2D(smooth, float2(0.5, 0.5)).r,
+                    tex2D(original, float2(0.5, 0.5)).r, 1.0);
+}
+"#,
+            )
+            .unwrap();
+        let mut command = solid_command(extent, [1.0; 3], 1.0, None);
+        command.texture = source;
+        command.shader = Some(ShaderEffect {
+            name: "sampler-states".into(),
+            uniforms: Default::default(),
+            mask_texture: None,
+            user_texture: Some(user),
+        });
+        let mut list = DrawList::default();
+        list.commands.push(command);
+        backend.begin_frame(FrameTarget::Main).unwrap();
+        backend.render(&list);
+        backend.end_frame();
+        assert_eq!(
+            backend.readback_owned(FrameTarget::Main, extent).unwrap(),
+            [32, 128, 64, 255]
         );
     }
 

@@ -2,7 +2,10 @@
 
 use crate::backend::*;
 use crate::draw::*;
-use crate::hlsl::{CompiledShader, ShaderCompiler, ShaderRegistry, ShaderRuntimeParameters};
+use crate::hlsl::{
+    CompiledShader, DEFAULT_SAMPLER_BINDING, MAX_EXPLICIT_SAMPLERS, ShaderAddress, ShaderCompiler,
+    ShaderFilter, ShaderRegistry, ShaderResourceKind, ShaderRuntimeParameters, ShaderSampler,
+};
 use crate::post_process::{PostProcessPipeline, RenderDimensions};
 use ash::{Device, Entry, Instance, vk};
 use std::cell::Cell;
@@ -245,6 +248,7 @@ pub struct VulkanBackend {
     custom_pipeline_layout: vk::PipelineLayout,
     sampler: vk::Sampler,
     nearest_sampler: vk::Sampler,
+    runtime_samplers: HashMap<ShaderSampler, vk::Sampler>,
     shaders: ShaderModules,
     render_passes: HashMap<vk::Format, vk::RenderPass>,
     pipelines: HashMap<PipelineKey, vk::Pipeline>,
@@ -366,7 +370,7 @@ impl VulkanBackend {
             )
         }
         .map_err(|e| format!("create Vulkan pipeline layout: {e}"))?;
-        let custom_bindings = [
+        let mut custom_bindings = vec![
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
                 .descriptor_count(1)
@@ -376,12 +380,14 @@ impl VulkanBackend {
             sampled_binding(2),
             sampled_binding(3),
             sampled_binding(4),
+        ];
+        custom_bindings.extend((0..=MAX_EXPLICIT_SAMPLERS).map(|slot| {
             vk::DescriptorSetLayoutBinding::default()
-                .binding(5)
+                .binding(DEFAULT_SAMPLER_BINDING + slot)
                 .descriptor_count(1)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-        ];
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        }));
         let custom_descriptor_layout = unsafe {
             device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&custom_bindings),
@@ -477,6 +483,7 @@ impl VulkanBackend {
             custom_pipeline_layout,
             sampler,
             nearest_sampler,
+            runtime_samplers: HashMap::new(),
             shaders,
             render_passes,
             pipelines: HashMap::new(),
@@ -686,6 +693,38 @@ fn create_sampler(device: &Device, filter: vk::Filter) -> Result<vk::Sampler, St
         )
     }
     .map_err(|e| format!("create Vulkan sampler: {e}"))
+}
+
+fn create_runtime_sampler(device: &Device, state: ShaderSampler) -> Result<vk::Sampler, String> {
+    let filter = |filter| match filter {
+        ShaderFilter::Point => vk::Filter::NEAREST,
+        ShaderFilter::Linear => vk::Filter::LINEAR,
+    };
+    let address = |address| match address {
+        ShaderAddress::Clamp => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+        ShaderAddress::Wrap => vk::SamplerAddressMode::REPEAT,
+        ShaderAddress::Mirror => vk::SamplerAddressMode::MIRRORED_REPEAT,
+        ShaderAddress::Border => vk::SamplerAddressMode::CLAMP_TO_BORDER,
+    };
+    let info = vk::SamplerCreateInfo::default()
+        .mag_filter(filter(state.mag))
+        .min_filter(filter(state.min))
+        .address_mode_u(address(state.address_u))
+        .address_mode_v(address(state.address_v))
+        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+        .border_color(vk::BorderColor::FLOAT_TRANSPARENT_BLACK)
+        .mipmap_mode(match state.mip {
+            Some(ShaderFilter::Linear) => vk::SamplerMipmapMode::LINEAR,
+            _ => vk::SamplerMipmapMode::NEAREST,
+        })
+        // A positive clamp preserves minification filtering at mip level zero.
+        .max_lod(if state.mip.is_some() {
+            vk::LOD_CLAMP_NONE
+        } else {
+            0.25
+        });
+    unsafe { device.create_sampler(&info, None) }
+        .map_err(|error| format!("create Vulkan runtime sampler: {error}"))
 }
 
 fn select_physical_device(instance: &Instance) -> Result<(vk::PhysicalDevice, u32), String> {
@@ -1961,11 +2000,11 @@ impl GpuBackend for VulkanBackend {
             },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::SAMPLED_IMAGE,
-                descriptor_count: MAX_DRAW_SETS * 3,
+                descriptor_count: MAX_DRAW_SETS * 4,
             },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::SAMPLER,
-                descriptor_count: MAX_DRAW_SETS,
+                descriptor_count: MAX_DRAW_SETS * (1 + MAX_EXPLICIT_SAMPLERS),
             },
         ];
         let descriptors = unsafe {
@@ -2238,6 +2277,15 @@ impl GpuBackend for VulkanBackend {
         source: &[u8],
     ) -> Result<ShaderId, ShaderCompileError> {
         let compiled = ShaderCompiler::compile_hlsl(name, source)?;
+        for &state in compiled.samplers.values() {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.runtime_samplers.entry(state)
+            {
+                let sampler = create_runtime_sampler(&self.device, state)
+                    .map_err(|error| ShaderCompileError::new(name, error))?;
+                entry.insert(sampler);
+            }
+        }
         let module = create_shader_module(&self.device, &compiled.spirv)
             .map_err(|error| ShaderCompileError::new(name, error))?;
         let shader = VulkanShader { module, compiled };
@@ -2947,6 +2995,31 @@ impl VulkanBackend {
             .image_view(self.transparent.view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let sam = [vk::DescriptorImageInfo::default().sampler(sampler)];
+        let runtime_samplers = if let ShaderKind::Custom(id) = shader {
+            let compiled = &self
+                .runtime_shaders
+                .get(id)
+                .ok_or("missing runtime shader")?
+                .compiled;
+            compiled
+                .reflection
+                .resources
+                .iter()
+                .filter(|resource| resource.kind == ShaderResourceKind::Sampler)
+                .map(|resource| {
+                    let handle = compiled
+                        .samplers
+                        .get(&resource.binding)
+                        .map_or(sampler, |state| self.runtime_samplers[state]);
+                    (
+                        resource.binding,
+                        [vk::DescriptorImageInfo::default().sampler(handle)],
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut writes = vec![
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -2977,13 +3050,13 @@ impl VulkanBackend {
                     .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                     .image_info(&back),
             );
-            writes.push(
+            writes.extend(runtime_samplers.iter().map(|(binding, info)| {
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
-                    .dst_binding(5)
+                    .dst_binding(*binding)
                     .descriptor_type(vk::DescriptorType::SAMPLER)
-                    .image_info(&sam),
-            );
+                    .image_info(info)
+            }));
         } else {
             writes.push(
                 vk::WriteDescriptorSet::default()
@@ -3731,6 +3804,9 @@ impl Drop for VulkanBackend {
             self.device.destroy_shader_module(self.shaders.rule, None);
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_sampler(self.nearest_sampler, None);
+            for sampler in self.runtime_samplers.values() {
+                self.device.destroy_sampler(*sampler, None);
+            }
             self.device
                 .destroy_pipeline_layout(self.pipeline_layout, None);
             self.device
