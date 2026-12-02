@@ -361,6 +361,14 @@ impl Session {
     }
 
     pub fn move_pointer(&mut self, x: i32, y: i32) {
+        self.update_pointer(x, y, true);
+    }
+
+    pub fn sync_pointer(&mut self, x: i32, y: i32) {
+        self.update_pointer(x, y, false);
+    }
+
+    fn update_pointer(&mut self, x: i32, y: i32, activate_hover_button: bool) {
         if self.paused {
             return;
         }
@@ -381,7 +389,9 @@ impl Session {
             return;
         }
         self.set_pointer_position(x, y);
-        if let Some(range) = self.vm.hover_activation_range() {
+        if activate_hover_button
+            && let Some(range) = self.vm.hover_activation_range()
+        {
             let id = self.button_at(x, y);
             if let Some(id) = id.filter(|id| range.contains(id)) {
                 self.input.get_or_insert(Input::ButtonHit(id));
