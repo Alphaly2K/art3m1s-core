@@ -168,6 +168,21 @@ impl Assets {
             .map_err(|error| error.to_string())
     }
 
+    pub(crate) fn save_screenshot(
+        &self,
+        screenshot: &host_io::Screenshot,
+        path: &str,
+    ) -> Result<(), String> {
+        screenshot
+            .save(&self.files, path)
+            .map_err(|error| error.to_string())?;
+        let name = path.replace('\\', "/").to_lowercase();
+        self.images
+            .borrow_mut()
+            .retain(|key, _| !matches!(key, ImageKey::Raster(path, ..) if path == &name));
+        Ok(())
+    }
+
     fn raster(&self, width: u32, height: u32, pixels: Vec<u8>) -> Raster {
         let id = self.next_texture.get();
         self.next_texture.set(id + 1);

@@ -115,6 +115,31 @@ impl VisualEffects {
         Ok(())
     }
 
+    pub(super) fn snapshot(
+        &mut self,
+        gpu: &mut dyn GpuBackend,
+        textures: &mut FrameTextures,
+        frame: SceneFrame<'_>,
+        filter: Option<SceneFilterPass>,
+        extent: Extent2D,
+    ) -> Result<Vec<u8>, String> {
+        let desc = RenderTargetDesc::sampled_rgba8(extent.width, extent.height);
+        let target = gpu.create_render_target("rnscripter-screenshot", desc)?;
+        let output = FrameTarget::Offscreen(target.id);
+        let pixels = draw_scene(
+            gpu,
+            textures,
+            output,
+            frame,
+            filter,
+            extent,
+            &mut self.filter_target,
+        )
+        .and_then(|()| gpu.readback_owned(output, extent));
+        gpu.destroy_render_target(target.id);
+        pixels
+    }
+
     pub(super) fn draw(
         &mut self,
         gpu: &mut dyn GpuBackend,

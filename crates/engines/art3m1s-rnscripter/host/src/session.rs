@@ -16,7 +16,7 @@ use rnscripter::{
     SystemRequest, TextWindow, Vm, Yield, read_script_bundle,
 };
 
-use rnscripter::host_io::{AssetRequest, Saves, local_time};
+use rnscripter::host_io::{AssetRequest, Saves, Screenshot, local_time};
 use rnscripter::host_menu::MenuModal;
 
 use crate::assets::Assets;
@@ -52,6 +52,7 @@ pub(crate) struct Session {
     assets: Assets,
     audio: Playback,
     saves: Option<Saves>,
+    screenshot: Screenshot,
     started: bool,
     paused: bool,
     vm: Vm<'static>,
@@ -106,6 +107,7 @@ impl Session {
             assets,
             audio: Playback::new(),
             saves: None,
+            screenshot: Screenshot::new(width, height),
             started: false,
             paused: false,
             vm,
@@ -906,6 +908,11 @@ impl Session {
                     write,
                 },
                 Yield::LocalClock => Request::Input(local_time()),
+                Yield::CaptureScreenshot { width, height } => {
+                    Request::CaptureScreenshot([width, height])
+                }
+                Yield::SaveScreenshot(path) => Request::SaveScreenshot(path.to_owned()),
+                Yield::DeleteScreenshot => Request::DeleteScreenshot,
                 request @ (Yield::ReadCsv(_) | Yield::WriteCsv { .. }) => {
                     Request::Asset(AssetRequest::from_yield(request).expect("CSV asset request"))
                 }
@@ -983,12 +990,51 @@ impl Session {
                     self.vm.provide_save_caption(caption);
                 }
                 Request::SaveSlot { slot, write } => self.handle_slot(slot, write)?,
+                Request::CaptureScreenshot(size) => {
+                    self.capture_screenshot(size)?;
+                    self.input = Some(Input::Advance);
+                }
+                Request::SaveScreenshot(path) => {
+                    match self.assets.save_screenshot(&self.screenshot, &path) {
+                        Ok(()) => self.dirty = true,
+                        Err(error) => crate::report_error(&error),
+                    }
+                    self.input = Some(Input::Advance);
+                }
+                Request::DeleteScreenshot => {
+                    self.screenshot.clear();
+                    self.input = Some(Input::Advance);
+                }
                 Request::Asset(request) => {
                     self.input = self.assets.complete_io(request, &mut self.vm)?;
                 }
             }
         }
         Ok(Wait::Budget)
+    }
+
+    fn capture_screenshot(&mut self, size: [u32; 2]) -> Result<(), String> {
+        let scene = self.vm.scene();
+        let display = self.display_scene(scene);
+        let frame = project_interactive_frame(
+            display.as_ref().unwrap_or(scene),
+            self.extent,
+            &self.assets,
+            &[],
+            None,
+        )?;
+        self.gpu.begin_access();
+        let pixels = self.effects.snapshot(
+            &mut self.gpu,
+            &mut self.textures,
+            frame.frame,
+            frame.filter,
+            self.extent,
+        );
+        self.gpu.end_access();
+        self.screenshot
+            .capture(size, [self.extent.width, self.extent.height], &pixels?)
+            .map_err(|error| error.to_string())
     }
 
     fn handle_slot(&mut self, slot: usize, write: bool) -> Result<(), String> {
@@ -1093,6 +1139,9 @@ enum Request {
     SlotTime(usize),
     SlotCaption(usize),
     SaveSlot { slot: usize, write: bool },
+    CaptureScreenshot([u32; 2]),
+    SaveScreenshot(String),
+    DeleteScreenshot,
     Asset(AssetRequest),
 }
 
