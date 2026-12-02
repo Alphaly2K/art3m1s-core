@@ -98,6 +98,7 @@ impl Session {
         let translation = Arc::new(Mutex::new(Translation::default()));
         let lookup = Arc::clone(&translation);
         let mut vm = Vm::from_owned(program);
+        vm.set_allow_unknown_commands(true);
         vm.set_text_translator(move |source| lookup.lock().ok()?.lookup(source));
         Ok(Self {
             gpu: MetalBackend::new(width, height)?,
@@ -877,10 +878,13 @@ impl Session {
                 self.key_release_pending.clear();
                 self.transparent_hit = None;
             }
-            let wait = self
-                .vm
-                .run(self.now, self.input.take(), INSTRUCTION_BUDGET)
-                .map_err(|error| error.to_string())?;
+            let wait = match self.vm.run(self.now, self.input.take(), INSTRUCTION_BUDGET) {
+                Ok(wait) => wait,
+                Err(error) => {
+                    self.log_script_warnings();
+                    return Err(error.to_string());
+                }
+            };
             let request = match wait {
                 Yield::Budget => Request::Wait(Wait::Budget),
                 Yield::Advance => Request::Wait(Wait::Advance),
@@ -917,6 +921,7 @@ impl Session {
                     Request::Asset(AssetRequest::from_yield(request).expect("CSV asset request"))
                 }
             };
+            self.log_script_warnings();
             if self.vm.take_stop_skip_request() {
                 self.set_skipping(false);
             }
@@ -1011,6 +1016,12 @@ impl Session {
             }
         }
         Ok(Wait::Budget)
+    }
+
+    fn log_script_warnings(&mut self) {
+        for warning in self.vm.take_script_warnings() {
+            crate::report_error(&format!("warning: {warning}"));
+        }
     }
 
     fn capture_screenshot(&mut self, size: [u32; 2]) -> Result<(), String> {
