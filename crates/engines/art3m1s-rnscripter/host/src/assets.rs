@@ -188,17 +188,17 @@ impl Assets {
         })
     }
 
-    pub(crate) fn set_archives(&self, _enabled: bool, paths: &[String]) -> Result<(), String> {
-        if self
+    pub(crate) fn set_archives(&self, directory: &str, paths: &[String]) -> Result<bool, String> {
+        let changed = self
             .files
-            .sync_sar(paths)
-            .map_err(|error| error.to_string())?
-        {
+            .sync_archives(directory, paths)
+            .map_err(|error| error.to_string())?;
+        if changed {
             self.images.borrow_mut().clear();
             self.fonts.borrow_mut().clear();
             self.glyphs.borrow_mut().clear();
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub(crate) fn system_font_families(&self) -> Vec<String> {

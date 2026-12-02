@@ -1112,8 +1112,9 @@ impl Session {
             if self.vm.take_stop_skip_request() {
                 self.set_skipping(false);
             }
-            self.assets
-                .set_archives(self.vm.archive_enabled(), self.vm.sar_paths())?;
+            self.dirty |= self
+                .assets
+                .set_archives(self.vm.nsa_directory(), self.vm.sar_paths())?;
             for event in self.vm.take_audio() {
                 if let Err(error) = self.audio.handle(event, &self.assets) {
                     crate::report_error(&error);
