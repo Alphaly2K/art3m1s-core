@@ -10,6 +10,8 @@
 
 macOS 的 KatzeSystem2 通过 [投影帧接口](abi/art3m1s_projected_host_v1.h) 提交三角形。挂载时安装版本表，保持提供库加载到卸载完成。在会话操作之间重绑 IOSurface。帧数据只在调用期间可读，返回成功后 Host 可以发布共享纹理。原生 Metal 冒烟示例覆盖帧读回、纹理更新及表面重绑。
 
+RNScripter（`art3m1s-rnscripter`）、Ethornell（`art3m1s-ethornell`）与 CMVS/CVNS（`art3m1s-cmvs`）采用独立的适配器 crate 与 macOS Metal Host 动态库布局：适配器将引擎场景、文字及视频帧投影为统一的 `art3m1s-render` 绘制数据（`SceneFrame` / `DrawList` / `FrameTextures`），Host 负责只读游戏目录、独立存档目录隔离、输入映射、音频/字体服务以及 Metal `IOSurface` 与 RGBA 呈现。
+
 ### Artemis v2 Rust 预览
 
 Rust 宿主依赖 `crates/artemis-core` 的 `art3m1s-artemis-core` 包，通过 `art3m1s_core::api`

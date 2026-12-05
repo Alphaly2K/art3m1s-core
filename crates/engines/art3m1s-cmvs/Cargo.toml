@@ -1,0 +1,12 @@
+[package]
+name = "art3m1s-cmvs"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+art3m1s-render = { path = "../../art3m1s-render", default-features = false }
+cmvs-core = { path = "cmvs-rs/crates/cmvs-core" }
+cmvs-font = { path = "cmvs-rs/crates/cmvs-font" }
+cmvs-host = { path = "cmvs-rs/crates/cmvs-host", default-features = false, features = ["std-fs"] }
+glam = "0.30"

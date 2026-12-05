@@ -60,9 +60,12 @@
 - RNScripter 支持 `versionstr`，SDL 的版本菜单显示脚本提供的两行正文。macOS Host 使用合成项目验证了该命令之后的首帧输出。日文《Narcissu》的公开补丁脚本已通过两级标题菜单并进入正文。RNScripter 支持 `mode_ext`、已读跳过、脚本请求全屏以及 BGM 淡入淡出。macOS Host 使用每游戏存档目录持久化已读位置。原生 Flutter 验证覆盖窗口请求顺序、全屏锁定和脚本等待窗口操作。混音测试覆盖立体声淡变、暂停恢复及并行音效。法文发行版通过 macOS Metal 从标题进入正文并翻页。原生回读验证了对话翻译请求和译文到达后重绘，标题读档菜单已通过原生画面检查，包含使用旧版字体参数的文字精灵。设置页的进度条沿用通用绘制命令，Metal 回读验证了长度与清除。脚本可查询 Host 的实际全屏状态。原生存档验证覆盖自定义菜单写入、重新打开后回到原对白，以及继续下一页。 原生暂停验证覆盖计时保留、暂停前待处理输入的清除，以及忽略暂停中的帧推进和输入。 公开发行的《My Black Cat》通过标题、对白和首个三选一分支的脚本验证。macOS Metal 回读覆盖行内对白颜色、翻页和译文保留颜色。macOS Metal 回读验证了 `monocro` 和 `nega` 的图层边界、反色顺序和淡变。`blt` 的图集复制在场景滤镜之后绘制，原生验证覆盖裁剪、镜像、缩放、暂停恢复和转场。《My Black Cat》公开英文版的 432 条选项路径通过脚本层遍历并回到标题。`ofscpy` 复用 Host 已呈现的画面作为转场起点，待补充依赖独立累积缓冲区的样本。
 
 - 《Hallucinate》在 macOS Metal 显示标题、归档按钮和 SPB 动画。点击开始后，脚本截图生成了 120×80 的 BMP，游戏随后继续推进。Metal 验证覆盖同一轮的场景更新、滤镜、重复保存、清除、路径边界和转场。覆盖截图后通过等价相对路径重新加载时会刷新图像。原版脚本的四条选择路线均已在 VM 中返回菜单。macOS 包内 Host 实测通过原先中断的路线，未知命令记录行号后继续执行。SDL 和 macOS Metal 已接通旧电影图层，按精灵顺序处理画面。原生检查覆盖颗粒、灰尘、动画时间、暂停及隐藏，Metal 还核对了反色叠加和滤镜截图。包内动态库通过《Hallucinate》标题、暂停恢复、开始按钮和截图验证。旧版 DLL 的逐像素一致性尚待核实。
+- RNScripter 适配层与 macOS Metal Host 补齐了文字精灵继承 `defaultfont`（保留显式 `spfont`）、`fileexist` 经由共享资产校验并返回布尔结果、异步 MIDI 与一次性/循环 BGM 的 `bgm_playing` 状态同步（切换 MIDI 时清除旧 BGM）、未开启 `transbtn` 时隐藏精灵按钮的指针与键盘焦点命中、同帧移动指针接 `spclclk` 空格按下激活、`F10` 让位已捕获的脚本功能键及仅 `automode` 时的默认菜单回退、按钮等待中鼠标按下先退出自动播放而不触发抬起点击，以及 `windowerase` 隐藏标准选项与 `cselbtn`。适配器投影测试、Host 音频/MIDI 单测与 macOS Metal 读回回归已通过验证。
+- CMVS / CVNS 独立适配器（`art3m1s-cmvs`）与 macOS Metal Host 已接入固定提交 `4f893928b0147a3424cccb299d87a56bfbf47a32` 的 `Shizuku-in/cmvs-rs`（`MIT OR Apache-2.0`，无需上游补丁）。适配器将 `GpuTarget`（场景图层与解码视频帧）投影为共用 `SceneFrame` 并在遮罩、屏幕遮罩、Billboard 与 CVNS 图层上使用软件合成纹理回退；macOS Host 接管只读游戏目录、独立每游戏 `ProfileSystemSave` 存档目录、系统 CJK 字体、可选原生音频及暂停控制、按需 Metal 设备帧回读（`0x203e` / `0x2304`），以及 BGRA `IOSurface` 与 RGBA 呈现。适配器投影单测、Host 输入映射单测及 macOS Metal 合成冒烟测试均已通过（覆盖只读游戏目录、双会话存档隔离、输入跳过等待、暂停与暂停期间丢弃输入、延迟及即时截图回读、CJK 字形渲染与双 IOSurface 重绑）。文本/字体/确认原生弹窗与公开实机 Demo 验证待补充。
 
 ## 待办
 
 1. 以实际发行游戏补齐跨平台验证。覆盖着色器与 E-Mote、输入与窗口行为、A/B BGM、存档恢复和会话切换。按各平台的实际发行配置核对渲染、设备音频和包内依赖。
 2. 使用公开的 NScripter 游戏继续验证 RNScripter，补齐移植版的脚本系统请求和输入边界。
-3. 评估 xsystem35-sdl2 和 xsystem4 的接入及发行方式。xsystem35-sdl2 优先验证软件帧输出。xsystem4 单独验证 Host 管理 OpenGL 渲染的边界。
+3. `xsystem35-sdl2` 与 `xsystem4` 暂缓接入，当前优先推进 RNScripter 开发与兼容性验证。
+4. 为 CMVS / CVNS 补充已解包公开试玩或发行版实机验证，并视需要补齐脚本请求的系统文本/字体/消息弹窗。

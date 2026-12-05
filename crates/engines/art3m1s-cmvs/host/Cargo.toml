@@ -1,0 +1,14 @@
+[package]
+name = "art3m1s-cmvs-host"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+art3m1s-cmvs = { path = ".." }
+art3m1s-render = { path = "../../../art3m1s-render", default-features = false, features = ["metal"] }
+cmvs-audio = { path = "../cmvs-rs/crates/cmvs-audio", default-features = false, features = ["native"] }
+objc2 = "0.6.4"
