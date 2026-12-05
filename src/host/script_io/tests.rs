@@ -5011,6 +5011,91 @@ end
 }
 
 #[test]
+fn lua_sync_layer_tags_are_visible_to_get_layer_info_within_same_calllua() {
+    let mut session = session(1, TransportLimits::default(), 4096);
+    let mut host = MemoryHost::default();
+    let png = png_bytes(11, 7, &[255; 11 * 7 * 4]);
+    host.asset("ui/btn_back_1.png", &png);
+    host.asset(
+        "boot.iet",
+        br#"*top
+[calllua function=build_and_query]
+[caption data=done]
+[lua]
+function build_and_query(e)
+  e:tag{'lyc', id='100.63.2', file='ui/btn_back_1.png'}
+  e:tag{'lyprop', id='100.63.2', left='1202', top='642', alpha='0'}
+  -- Deferred lydel must NOT hide the layer from a synchronous query in this call.
+  e:enqueueTag{'lydel', id='100.63.2'}
+  e:tag{'var', name='t.li.visible', data='0'}
+  e:tag{'var', name='t.li', system='get_layer_info', id='100.63.2'}
+  assert(e:var('t.li.visible') == '1', 'expected visible=1, got ' .. tostring(e:var('t.li.visible')))
+  assert(e:var('t.li.alpha') == '0', 'expected alpha=0, got ' .. tostring(e:var('t.li.alpha')))
+  assert(e:var('t.li.left') == '1202', 'expected left=1202, got ' .. tostring(e:var('t.li.left')))
+  assert(e:var('t.li.top') == '642', 'expected top=642, got ' .. tostring(e:var('t.li.top')))
+  assert(e:var('t.li.width') == '11', 'expected width=11, got ' .. tostring(e:var('t.li.width')))
+  assert(e:var('t.li.height') == '7', 'expected height=7, got ' .. tostring(e:var('t.li.height')))
+
+  e:tag{'lyc', id='100.65', file='ui/delayed'}
+  e:tag{'var', name='t.delayed', system='get_layer_info', id='100.65'}
+
+  -- Synchronous lydel must take effect immediately in the same calllua.
+  e:tag{'lyc', id='100.99', width='20', height='10', color='FF000000'}
+  e:tag{'var', name='t.tmp.visible', data='0'}
+  e:tag{'var', name='t.tmp', system='get_layer_info', id='100.99'}
+  assert(e:var('t.tmp.visible') == '1')
+  e:tag{'lydel', id='100.99'}
+  e:tag{'var', name='t.gone.visible', data='0'}
+  e:tag{'var', name='t.gone', system='get_layer_info', id='100.99'}
+  assert(e:var('t.gone.visible') == '0')
+
+  -- Queued calllua before a later synchronous lydel must still see the layer.
+  e:tag{'lyc', id='100.77', width='5', height='6', color='FF000000'}
+  e:tag{'calllua', ['function']='check_nested'}
+  e:tag{'lydel', id='100.77'}
+end
+
+function check_nested(e)
+  e:tag{'var', name='t.nested.visible', data='0'}
+  e:tag{'var', name='t.nested', system='get_layer_info', id='100.77'}
+  assert(e:var('t.nested.visible') == '1', 'nested calllua must see layer before later lydel')
+end
+[/lua]
+"#,
+    );
+    session
+        .open_queued_project(
+            b"[WINDOWS]\nWIDTH=1280\nHEIGHT=720\nBOOT=boot.iet\n",
+            "windows",
+            None,
+        )
+        .unwrap();
+    let mut delayed_checks = 0;
+    for _ in 0..8192 {
+        match session.step().unwrap() {
+            ScriptIoProgress::Event => {
+                assert!(
+                    matches!(session.pending_event(), Some(Event::Caption { data }) if data == "done")
+                );
+                assert_eq!(delayed_checks, 2, "retry the missing asset when applying lyc");
+                return;
+            }
+            progress => assert_eq!(progress, ScriptIoProgress::Waiting),
+        }
+        for request in requests(&mut session) {
+            if request.metadata["key"] == "ui/delayed.png" && request.identity.service == IO_STAT {
+                delayed_checks += 1;
+                if delayed_checks == 2 {
+                    host.asset("ui/delayed.png", &png);
+                }
+            }
+            session.submit_replies(&[host.complete(&request)]).unwrap();
+        }
+    }
+    panic!("scenario did not reach its final caption");
+}
+
+#[test]
 fn basic_frames_keep_revisioned_pixels_and_masks_alive_across_reload() {
     use crate::host::{
         frame::SpriteBlend,

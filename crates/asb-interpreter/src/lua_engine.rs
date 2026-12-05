@@ -173,6 +173,27 @@ pub trait EngineCallbacks: Send + Sync {
         Vec::new()
     }
 
+    /// Observe a synchronous Lua `e:tag(...)` layer-state event so subsequent
+    /// `var system="get_layer_info"` calls in the same Lua invocation observe
+    /// newly created/modified/deleted/renamed layers before `tag_queue` drains.
+    fn observe_sync_layer_event(&self, _event: &crate::event::Event) {}
+
+    /// Clear pending synchronous Lua layer preview events once `tag_queue`
+    /// begins draining or Lua execution is reset.
+    fn clear_sync_layer_events(&self) {}
+
+    /// Return `(asset_key, png_candidate, exact_candidate)` entries for any
+    /// uncached texture assets needed to supply `width`/`height` for a
+    /// resumable `var system="get_layer_info"` query.
+    fn missing_layer_info_assets(&self, _id: Option<&str>) -> Vec<(String, String, String)> {
+        Vec::new()
+    }
+
+    /// Cache a texture fetched during a resumable `get_layer_info` query.
+    fn cache_layer_info_asset(&self, _key: &str, _bytes: &[u8]) -> bool {
+        false
+    }
+
     /// 枚举宿主可用字体族（`var system="get_font"`）。参数对应 monospace /
     /// vertical 过滤。默认空列表（非 Windows 行为）。
     fn get_font_list(&self, _monospace: bool, _vertical: bool) -> Vec<String> {
@@ -449,6 +470,9 @@ pub struct EngineContext {
     /// 当前脚本等待原因表（getScriptWaitReason 的数据源）。键按文档：
     /// time / textTween / textClearTween / sound / video；无等待时为 None。
     pub wait_reason_info: Option<HashMap<String, String>>,
+    /// Whether synchronous `e:tag(...)` layer preview events have been reported
+    /// to callbacks and must be cleared once `tag_queue` begins draining.
+    pub(crate) has_sync_layer_preview: bool,
 }
 
 /// 文件读取器：给定虚拟路径返回原始字节。与
@@ -457,6 +481,7 @@ pub struct EngineContext {
 pub type FileReader = Arc<dyn Fn(&str) -> crate::error::Result<Vec<u8>> + Send + Sync>;
 
 pub(crate) const MESSAGE_LAYER_STATE_PREAPPLIED: &str = "__art3m1s_message_layer_state_preapplied";
+pub(crate) const LITERAL_TAG_PARAMS_KEY: &str = "__art3m1s_literal_params";
 
 impl EngineContext {
     pub fn new(callbacks: Box<dyn EngineCallbacks + Send + Sync>) -> Self {
@@ -477,6 +502,7 @@ impl EngineContext {
             pending_stack_override: None,
             scripts_view: HashMap::new(),
             wait_reason_info: None,
+            has_sync_layer_preview: false,
         }
     }
 }
@@ -613,7 +639,7 @@ impl UserData for EngineApi {
         });
 
         // e:tag{"lyc", id="0", file="bg"}
-        methods.add_method("tag", |_lua, this, args: mlua::MultiValue| {
+        methods.add_method("tag", |lua, this, args: mlua::MultiValue| {
             if let Some(Value::Table(t)) = args.into_iter().next() {
                 let tag_name: String = t.get(1).unwrap_or_default();
                 let mut params = HashMap::new();
@@ -692,6 +718,39 @@ impl UserData for EngineApi {
                             store.pop_message_layer();
                         }
                         params.insert(MESSAGE_LAYER_STATE_PREAPPLIED.to_string(), "1".to_string());
+                    } else if matches!(
+                        tag_name.as_str(),
+                        "lyc"
+                            | "lyc2"
+                            | "lydel"
+                            | "lyprop"
+                            | "lyrename"
+                            | "lytween"
+                            | "lytweendel"
+                            | "tweenset"
+                            | "/tweenset"
+                            | "anime"
+                    ) {
+                        let events = if let Some(vars) = &ctx.variables {
+                            let mut store = vars.lock().unwrap();
+                            crate::tags::preview_sync_layer_events(
+                                &tag_name, &params, &mut store, lua,
+                            )
+                        } else {
+                            let mut empty = crate::variable::VariableStore::new();
+                            crate::tags::preview_sync_layer_events(
+                                &tag_name, &params, &mut empty, lua,
+                            )
+                        };
+                        if !events.is_empty() {
+                            for event in &events {
+                                ctx.callbacks.observe_sync_layer_event(event);
+                            }
+                            ctx.has_sync_layer_preview = true;
+                        }
+                    }
+                    if tag_name == "print" {
+                        params.insert(LITERAL_TAG_PARAMS_KEY.to_string(), "1".to_string());
                     }
                     let insert_at = ctx.immediate_tag_count.min(ctx.tag_queue.len());
                     ctx.tag_queue.insert(insert_at, (tag_name, params));
@@ -1087,6 +1146,9 @@ impl UserData for EngineApi {
                         cmd.set("line", 0)?;
                         let parameter = lua.create_table()?;
                         for (k, v) in params {
+                            if k.starts_with("__art3m1s_") {
+                                continue;
+                            }
                             parameter.set(k.as_str(), v.as_str())?;
                         }
                         cmd.set("parameter", parameter)?;

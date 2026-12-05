@@ -7,6 +7,9 @@ use crate::text::GlyphTextRenderer;
 use asb_interpreter::{CallbackResult, Event};
 use std::sync::Arc;
 
+pub(super) const BUILTIN_TEXTURES: [(&str, [u8; 4]); 2] =
+    [(":bg/black", [0, 0, 0, 255]), (":bg/white", [255; 4])];
+
 impl CoreRuntime {
     /// Load a project from an in-memory system.ini string.
     pub fn load_project(&mut self, ini_content: &str, platform: &str) -> Result<(), String> {
@@ -278,14 +281,12 @@ impl CoreRuntime {
     fn register_builtin_textures(&mut self) {
         let mut desc = TextureDesc::sampled_rgba8(2, 2);
         desc.usage |= TextureUsage::CPU_READABLE;
-        let black = [0, 0, 0, 255].repeat(4);
-        let white = [255, 255, 255, 255].repeat(4);
-        let _ = self
-            .gpu
-            .create_texture(":bg/black", desc, TextureData::Rgba8(&black));
-        let _ = self
-            .gpu
-            .create_texture(":bg/white", desc, TextureData::Rgba8(&white));
+        for (name, color) in BUILTIN_TEXTURES {
+            let pixels = color.repeat(4);
+            let _ = self
+                .gpu
+                .create_texture(name, desc, TextureData::Rgba8(&pixels));
+        }
     }
 
     fn seed_savepath_and_sysload(&mut self) {

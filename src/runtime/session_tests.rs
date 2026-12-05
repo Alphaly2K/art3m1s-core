@@ -46,6 +46,14 @@ impl TextureProvider for LogicRenderer {
         self.0.resolve(name)
     }
 
+    fn retain(&mut self, names: &HashSet<String>) {
+        self.0.retain_uploaded_pixels(names);
+    }
+
+    fn pixels_of(&mut self, name: &str) -> Option<(u32, u32, Vec<u8>)> {
+        self.0.pixels_of(name)
+    }
+
     fn upload_rgba(
         &mut self,
         name: &str,
@@ -118,13 +126,14 @@ impl GpuBackend for LogicRenderer {
         Ok(())
     }
     fn begin_frame(&mut self, _: FrameTarget) -> Result<(), String> {
-        panic!("unexpected frame")
+        assert!(self.1.is_some(), "unexpected frame");
+        Ok(())
     }
     fn clear(&mut self, _: [f32; 4]) {
         assert!(self.1.is_some(), "unexpected clear");
     }
     fn end_frame(&mut self) {
-        panic!("unexpected frame")
+        assert!(self.1.is_some(), "unexpected frame");
     }
     fn capture_frame(&mut self, _: &str, _: Extent2D) -> FrameCapture {
         panic!("unexpected capture")
@@ -454,6 +463,33 @@ end
     }
     let resources = HostResources::from_provider(Arc::new(Assets(files)));
     CoreRuntime::with_host_backend(64, 64, resources, Box::<LogicRenderer>::default()).unwrap()
+}
+
+#[test]
+fn built_in_backgrounds_survive_scene_texture_eviction() {
+    let resources = HostResources::from_provider(Arc::new(Assets(HashMap::from([(
+        "boot.ast".into(),
+        b"*top\n[stop]\n".to_vec(),
+    )]))));
+    let backend = LogicRenderer(MockProvider::default(), Some(RenderTrace::default()));
+    let mut runtime = CoreRuntime::with_host_backend(64, 64, resources, Box::new(backend)).unwrap();
+    runtime.load_project(INI, "WINDOWS").unwrap();
+    let ordinary = "ordinary.png";
+    runtime
+        .gpu
+        .upload_rgba(ordinary, 1, 1, &[1, 2, 3, 255])
+        .unwrap();
+    assert!(runtime.gpu.pixels_of(ordinary).is_some());
+    runtime.render_current_frame(&mut crate::profiler::FrameProfile::default());
+    assert!(runtime.gpu.pixels_of(ordinary).is_none());
+    for (name, expected) in [(":bg/black", [0, 0, 0, 255]), (":bg/white", [255; 4])] {
+        let (width, height, rgba) = runtime
+            .gpu
+            .pixels_of(name)
+            .expect("built-in texture was evicted");
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(rgba, expected.repeat(4));
+    }
 }
 
 fn query(runtime: &mut CoreRuntime) {

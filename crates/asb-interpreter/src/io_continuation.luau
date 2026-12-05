@@ -156,6 +156,21 @@ return {
             if s == "file_exist" or s == "file_exists" or s == "file_crc" or s == "file_update_time" then
                 return file_query(self, params)
             end
+            if s == "get_layer_info" then
+                local missing = h.missing_layer_info_assets(params)
+                if missing then
+                    for _, entry in ipairs(missing) do
+                        local data = read(entry[2])
+                        local cached = data ~= nil and h.cache_layer_info_asset(entry[1], data)
+                        if not cached then
+                            local fallback = read(entry[3])
+                            if fallback ~= nil then
+                                h.cache_layer_info_asset(entry[1], fallback)
+                            end
+                        end
+                    end
+                end
+            end
         end
         return h.tag(self, params, ...)
     end,

@@ -107,6 +107,35 @@ pub struct ShaderReflection {
     pub uniforms: Vec<ShaderUniformReflection>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShaderFilter {
+    Point,
+    #[default]
+    Linear,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShaderAddress {
+    #[default]
+    Clamp,
+    Wrap,
+    Mirror,
+    Border,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShaderSampler {
+    pub min: ShaderFilter,
+    pub mag: ShaderFilter,
+    pub mip: Option<ShaderFilter>,
+    pub address_u: ShaderAddress,
+    pub address_v: ShaderAddress,
+}
+
+// Binding 5 is the legacy linear/clamp sampler. Explicit states follow it.
+pub(crate) const DEFAULT_SAMPLER_BINDING: u32 = 5;
+pub(crate) const MAX_EXPLICIT_SAMPLERS: u32 = 8;
+
 #[derive(Debug, Clone)]
 pub struct CompiledShader {
     pub name: String,
@@ -116,6 +145,7 @@ pub struct CompiledShader {
     pub msl: Arc<str>,
     pub msl_entry_point: String,
     pub reflection: ShaderReflection,
+    pub samplers: BTreeMap<u32, ShaderSampler>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,7 +378,7 @@ pub struct ShaderCompiler;
 #[cfg(feature = "runtime-shader")]
 impl ShaderCompiler {
     pub fn compile_hlsl(name: &str, source: &[u8]) -> Result<CompiledShader, ShaderCompileError> {
-        let normalized = normalize_artemis_hlsl(name, source)?;
+        let (normalized, samplers) = normalize_artemis_hlsl(name, source)?;
         let compiler = shaderc::Compiler::new()
             .map_err(|error| ShaderCompileError::new(name, error.to_string()))?;
         let mut options = shaderc::CompileOptions::new()
@@ -366,7 +396,13 @@ impl ShaderCompiler {
         options.set_hlsl_register_set_and_binding("t1", "0", "2");
         options.set_hlsl_register_set_and_binding("t2", "0", "3");
         options.set_hlsl_register_set_and_binding("t3", "0", "4");
-        options.set_hlsl_register_set_and_binding("s0", "0", "5");
+        for slot in 0..=MAX_EXPLICIT_SAMPLERS {
+            options.set_hlsl_register_set_and_binding(
+                &format!("s{slot}"),
+                "0",
+                &(DEFAULT_SAMPLER_BINDING + slot).to_string(),
+            );
+        }
         // Reflection names are part of the runtime ABI. Keep debug names and
         // avoid optimizer-driven member folding; native drivers still optimize
         // the final pipeline representation.
@@ -395,6 +431,7 @@ impl ShaderCompiler {
             msl: Arc::from(msl),
             msl_entry_point,
             reflection,
+            samplers,
         })
     }
 }
@@ -568,7 +605,10 @@ fn cross_compile_msl(name: &str, spirv: &[u32]) -> Result<(String, String), Shad
 }
 
 #[cfg_attr(not(feature = "runtime-shader"), allow(dead_code))]
-fn normalize_artemis_hlsl(name: &str, source: &[u8]) -> Result<String, ShaderCompileError> {
+fn normalize_artemis_hlsl(
+    name: &str,
+    source: &[u8],
+) -> Result<(String, BTreeMap<u32, ShaderSampler>), ShaderCompileError> {
     let decoded = String::from_utf8_lossy(source).replace('\r', "");
     if decoded.contains('\0') {
         return Err(ShaderCompileError::new(name, "shader source contains NUL"));
@@ -584,7 +624,48 @@ fn normalize_artemis_hlsl(name: &str, source: &[u8]) -> Result<String, ShaderCom
     let body_close = matching_brace(&stripped, body_open)
         .ok_or_else(|| ShaderCompileError::new(name, "Artemis HLSL ps() body is not balanced"))?;
     let globals_end = stripped.find("void vs").unwrap_or(ps_start).min(ps_start);
-    let (constants, uniforms) = normalize_globals(name, &stripped[..globals_end])?;
+    let Globals {
+        constants,
+        uniforms,
+        samplers,
+    } = normalize_globals(name, &stripped[..globals_end])?;
+    let mut aliases = BTreeMap::from([
+        ("samplerFore", ("art3m1s_texture_fore", 0)),
+        ("samplerMask", ("art3m1s_texture_mask", 0)),
+        ("samplerUser", ("art3m1s_texture_user", 0)),
+        ("samplerBack", ("art3m1s_texture_back", 0)),
+    ]);
+    let mut sampler_hlsl = String::new();
+    let mut states = BTreeMap::new();
+    for (sampler_name, (texture, state)) in &samplers {
+        let slot = if let Some(state) = state {
+            let slot = states.len() as u32 + 1;
+            if slot > MAX_EXPLICIT_SAMPLERS {
+                return Err(ShaderCompileError::new(
+                    name,
+                    "too many explicit Artemis sampler states",
+                ));
+            }
+            states.insert(DEFAULT_SAMPLER_BINDING + slot, *state);
+            sampler_hlsl.push_str(&format!(
+                "SamplerState art3m1s_sampler_{slot} : register(s{slot});\n"
+            ));
+            slot
+        } else {
+            0
+        };
+        aliases.insert(sampler_name, (texture, slot));
+    }
+    for (alias, (texture, slot)) in aliases {
+        let sampler = if slot == 0 {
+            "art3m1s_sampler".to_owned()
+        } else {
+            format!("art3m1s_sampler_{slot}")
+        };
+        sampler_hlsl.push_str(&format!(
+            "#define {alias}(uv) {texture}.Sample({sampler}, uv)\n"
+        ));
+    }
     let body_line = decoded[..body_open + 1]
         .bytes()
         .filter(|byte| *byte == b'\n')
@@ -592,8 +673,9 @@ fn normalize_artemis_hlsl(name: &str, source: &[u8]) -> Result<String, ShaderCom
         + 1;
     let body = &decoded[body_open + 1..body_close];
 
-    Ok(format!(
-        r#"// art3m1s runtime shader ABI v1
+    Ok((
+        format!(
+            r#"// art3m1s runtime shader ABI v1
 Texture2D<float4> art3m1s_texture_fore : register(t0);
 Texture2D<float4> art3m1s_texture_mask : register(t1);
 Texture2D<float4> art3m1s_texture_user : register(t2);
@@ -618,11 +700,8 @@ cbuffer Art3m1sDrawParameters : register(b0) {{
 #define art3m1s_frame_index art3m1s_frame.w
 #define alpha art3m1s_opacity
 #define colorMultiply art3m1s_color_multiply
-#define samplerFore art3m1s_texture_fore
-#define samplerMask art3m1s_texture_mask
-#define samplerUser art3m1s_texture_user
-#define samplerBack art3m1s_texture_back
-#define tex2D(texture_value, coordinates) texture_value.Sample(art3m1s_sampler, coordinates)
+{sampler_hlsl}
+#define tex2D(sampler_name, coordinates) sampler_name(coordinates)
 
 {constants}
 
@@ -641,27 +720,67 @@ float4 art3m1s_fragment(Art3m1sFragmentInput input) : SV_Target0 {{
     return result;
 }}
 "#
+        ),
+        states,
     ))
 }
 
-#[cfg_attr(not(feature = "runtime-shader"), allow(dead_code))]
-fn normalize_globals(name: &str, source: &str) -> Result<(String, String), ShaderCompileError> {
-    let mut constants = String::new();
-    let mut uniforms = String::new();
-    for statement in source.split(';') {
-        let statement = statement.trim();
-        if statement.is_empty()
-            || statement == "}"
-            || statement.starts_with("texture ")
-            || statement.starts_with("sampler ")
-            || statement.contains("sampler_state")
-        {
-            continue;
+#[derive(Default)]
+struct Globals<'a> {
+    constants: String,
+    uniforms: String,
+    samplers: BTreeMap<&'a str, (&'static str, Option<ShaderSampler>)>,
+}
+
+fn normalize_globals<'a>(name: &str, source: &'a str) -> Result<Globals<'a>, ShaderCompileError> {
+    let mut globals = Globals::default();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut statements = Vec::new();
+    for (index, byte) in source.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| ShaderCompileError::new(name, "unmatched global brace"))?
+            }
+            b';' if depth == 0 => {
+                statements.push(&source[start..index]);
+                start = index + 1;
+            }
+            _ => {}
         }
-        if statement.starts_with("const ") {
-            constants.push_str(statement);
-            constants.push_str(";\n");
-            continue;
+    }
+    if depth != 0 {
+        return Err(ShaderCompileError::new(
+            name,
+            "unterminated global declaration",
+        ));
+    }
+    statements.push(&source[start..]);
+    for statement in statements {
+        let statement = statement.trim();
+        let kind = statement.split_whitespace().next().unwrap_or("");
+        match kind {
+            "" | "texture" | "texture2D" => continue,
+            "sampler" | "sampler2D" => {
+                if let Some((alias, texture, sampler)) = parse_sampler(name, statement)? {
+                    if globals.samplers.insert(alias, (texture, sampler)).is_some() {
+                        return Err(ShaderCompileError::new(
+                            name,
+                            format!("duplicate sampler {alias}"),
+                        ));
+                    }
+                }
+                continue;
+            }
+            "const" => {
+                globals.constants.push_str(statement);
+                globals.constants.push_str(";\n");
+                continue;
+            }
+            _ => {}
         }
         let mut parts = statement.split_whitespace();
         let Some(kind) = parts.next() else { continue };
@@ -689,13 +808,93 @@ fn normalize_globals(name: &str, source: &str) -> Result<(String, String), Shade
                 format!("invalid uniform name: {uniform_name}"),
             ));
         }
-        uniforms.push_str("    ");
-        uniforms.push_str(kind);
-        uniforms.push(' ');
-        uniforms.push_str(uniform_name);
-        uniforms.push_str(";\n");
+        globals.uniforms.push_str("    ");
+        globals.uniforms.push_str(kind);
+        globals.uniforms.push(' ');
+        globals.uniforms.push_str(uniform_name);
+        globals.uniforms.push_str(";\n");
     }
-    Ok((constants, uniforms))
+    Ok(globals)
+}
+
+fn parse_sampler<'a>(
+    name: &str,
+    declaration: &'a str,
+) -> Result<Option<(&'a str, &'static str, Option<ShaderSampler>)>, ShaderCompileError> {
+    let Some((head, state)) = declaration.split_once('=') else {
+        return Ok(None);
+    };
+    let alias = head
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| ShaderCompileError::new(name, "missing sampler name"))?;
+    let invalid =
+        || ShaderCompileError::new(name, format!("invalid sampler declaration: {declaration}"));
+    let Some((header, state)) = state.split_once('{') else {
+        return Err(invalid());
+    };
+    if !header.trim().eq_ignore_ascii_case("sampler_state") {
+        return Err(invalid());
+    }
+    let state = state.trim_end().strip_suffix('}').ok_or_else(invalid)?;
+    let mut texture = None;
+    let mut sampler = ShaderSampler::default();
+    let mut explicit = false;
+    for assignment in state
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let invalid_state =
+            || ShaderCompileError::new(name, format!("unsupported sampler state: {assignment}"));
+        let (field, value) = assignment.split_once('=').ok_or_else(invalid_state)?;
+        let value = value.trim();
+        let filter = || match value.to_ascii_uppercase().as_str() {
+            "POINT" => Ok(ShaderFilter::Point),
+            "LINEAR" => Ok(ShaderFilter::Linear),
+            _ => Err(invalid_state()),
+        };
+        let address = || match value.to_ascii_uppercase().as_str() {
+            "CLAMP" => Ok(ShaderAddress::Clamp),
+            "WRAP" => Ok(ShaderAddress::Wrap),
+            "MIRROR" => Ok(ShaderAddress::Mirror),
+            "BORDER" => Ok(ShaderAddress::Border),
+            _ => Err(invalid_state()),
+        };
+        match field.trim().to_ascii_lowercase().as_str() {
+            "texture" => {
+                let target = value
+                    .strip_prefix('<')
+                    .and_then(|target| target.strip_suffix('>'))
+                    .map_or(value, str::trim);
+                texture = Some(match target.to_ascii_lowercase().as_str() {
+                    "texturefore" => "art3m1s_texture_fore",
+                    "texturemask" => "art3m1s_texture_mask",
+                    "textureuser" => "art3m1s_texture_user",
+                    "textureback" => "art3m1s_texture_back",
+                    _ => return Err(invalid_state()),
+                });
+                continue;
+            }
+            "minfilter" => sampler.min = filter()?,
+            "magfilter" => sampler.mag = filter()?,
+            "mipfilter" => {
+                sampler.mip = if value.eq_ignore_ascii_case("NONE") {
+                    None
+                } else {
+                    Some(filter()?)
+                }
+            }
+            "addressu" => sampler.address_u = address()?,
+            "addressv" => sampler.address_v = address()?,
+            _ => return Err(invalid_state()),
+        }
+        explicit = true;
+    }
+    let texture = texture.ok_or_else(|| {
+        ShaderCompileError::new(name, format!("sampler {alias} has no texture association"))
+    })?;
+    Ok(Some((alias, texture, explicit.then_some(sampler))))
 }
 
 #[cfg_attr(not(feature = "runtime-shader"), allow(dead_code))]
@@ -808,9 +1007,13 @@ technique technique0 { }
 
     #[test]
     fn normalization_preserves_legacy_names_through_abi_aliases() {
-        let normalized = normalize_artemis_hlsl("sepia", SEPIA.as_bytes()).unwrap();
+        let (normalized, _) = normalize_artemis_hlsl("sepia", SEPIA.as_bytes()).unwrap();
         assert!(normalized.contains("float red;"));
-        assert!(normalized.contains("#define samplerFore art3m1s_texture_fore"));
+        assert!(
+            normalized.contains(
+                "#define samplerFore(uv) art3m1s_texture_fore.Sample(art3m1s_sampler, uv)"
+            )
+        );
         assert!(normalized.contains("#define alpha art3m1s_opacity"));
         assert!(normalized.contains("float4 fore = tex2D(samplerFore, texCoord1);"));
     }

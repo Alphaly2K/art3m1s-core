@@ -44,6 +44,10 @@ impl MockProvider {
         self.pixels.insert(name.to_string(), (width, height, data));
     }
 
+    pub(crate) fn retain_uploaded_pixels(&mut self, names: &std::collections::HashSet<String>) {
+        self.pixels.retain(|name, _| names.contains(name));
+    }
+
     /// 读取（上传或预置的）CPU 像素副本，断言 lyedit 结果时用。
     pub fn pixels_named(&self, name: &str) -> Option<&(u32, u32, Vec<u8>)> {
         self.pixels.get(name)
