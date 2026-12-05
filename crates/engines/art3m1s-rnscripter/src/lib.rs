@@ -45,6 +45,14 @@ pub trait FrameAssets {
     fn dialogue_font<'a>(&self, script_font: Option<&'a str>) -> Option<&'a str> {
         script_font
     }
+    /// Resolve a text sprite using the scene's default script font when the sprite has no `spfont`.
+    fn text_sprite(
+        &self,
+        sprite: &Sprite,
+        _default_font: Option<&str>,
+    ) -> Option<FrameTexture<'_>> {
+        self.image(ImageSource::Text(sprite))
+    }
     fn glyph(
         &self,
         glyph: DialogueGlyph<'_>,
@@ -273,9 +281,13 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
             return Ok(());
         }
         let quad = if let Some(style) = &sprite.multiline_text {
-            self.text_sprite(sprite, style.colors.len())
+            self.text_sprite(scene, sprite, style.colors.len())
         } else if TextImageSpec::is_tagged(&sprite.image) {
-            self.text_sprite(sprite, TextImageSpec::parse(&sprite.image)?.colors.len())
+            self.text_sprite(
+                scene,
+                sprite,
+                TextImageSpec::parse(&sprite.image)?.colors.len(),
+            )
         } else {
             self.image(&sprite.image, ImageTransparency::KeyTopLeft, sprite.cell)?
         };
@@ -351,9 +363,10 @@ impl<'a, A: FrameAssets> Projection<'a, A> {
         }
     }
 
-    fn text_sprite(&mut self, sprite: &Sprite, cells: usize) -> Option<Quad> {
+    fn text_sprite(&mut self, scene: &Scene, sprite: &Sprite, cells: usize) -> Option<Quad> {
         let cells = u16::try_from(cells).ok()?;
-        let texture = self.assets.image(ImageSource::Text(sprite))?;
+        let font = self.assets.dialogue_font(scene.dialogue_font.as_deref());
+        let texture = self.assets.text_sprite(sprite, font)?;
         self.bind(texture, cells, sprite.cell)
     }
 

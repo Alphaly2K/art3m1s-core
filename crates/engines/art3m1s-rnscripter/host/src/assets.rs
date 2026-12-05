@@ -119,8 +119,12 @@ struct TextKey {
 }
 
 impl TextKey {
-    fn new(sprite: &Sprite) -> Option<Self> {
-        let font = sprite.text_font.as_ref().map(|font| font.name.clone());
+    fn new(sprite: &Sprite, default_font: Option<&str>) -> Option<Self> {
+        let font = sprite
+            .text_font
+            .as_ref()
+            .map(|font| font.name.clone())
+            .or_else(|| default_font.map(str::to_owned));
         if let Some(style) = &sprite.multiline_text {
             return Some(Self {
                 text: sprite.image.clone(),
@@ -231,9 +235,19 @@ impl Assets {
         request: host_io::AssetRequest,
         vm: &mut rnscripter::Vm<'_>,
     ) -> Result<Option<rnscripter::Input>, String> {
-        self.files
-            .complete(request, vm)
-            .map_err(|error| error.to_string())
+        match request {
+            host_io::AssetRequest::Exists(path) => Ok(Some(rnscripter::Input::FileExists(
+                self.files
+                    .complete(host_io::AssetRequest::Exists(path), vm)
+                    .ok()
+                    .flatten()
+                    == Some(rnscripter::Input::FileExists(true)),
+            ))),
+            request => self
+                .files
+                .complete(request, vm)
+                .map_err(|error| error.to_string()),
+        }
     }
 
     pub(crate) fn save_screenshot(
@@ -486,8 +500,26 @@ impl Assets {
             .clone()
     }
 
-    pub(crate) fn image_for_sprite_query(&self, source: ImageSource<'_>) -> Option<FrameTexture<'_>> {
-        self.get_image(source, false)
+    pub(crate) fn text_image(
+        &self,
+        sprite: &Sprite,
+        default_font: Option<&str>,
+        translate_text: bool,
+    ) -> Option<FrameTexture<'_>> {
+        let key = TextKey::new(sprite, default_font)?;
+        if translate_text {
+            let replacement = self.translation.lock().ok()?.lookup(&key.text);
+            if let Some(text) = replacement.filter(|text| *text != key.text) {
+                let translated = TextKey {
+                    text,
+                    ..key.clone()
+                };
+                if let Some(texture) = self.cached_text(translated) {
+                    return Some(texture);
+                }
+            }
+        }
+        self.cached_text(key)
     }
 
     fn get_image(&self, source: ImageSource<'_>, translate_text: bool) -> Option<FrameTexture<'_>> {
@@ -496,19 +528,7 @@ impl Assets {
                 let key = ImageKey::Raster(raster_path_key(spec.path), spec.transparency, spec.cells);
                 self.cached_image(key, |_| self.decode(spec))
             }
-            ImageSource::Text(sprite) => {
-                let key = TextKey::new(sprite)?;
-                if translate_text {
-                    let replacement = self.translation.lock().ok()?.lookup(&key.text);
-                    if let Some(text) = replacement.filter(|text| *text != key.text) {
-                        let translated = TextKey { text, ..key.clone() };
-                        if let Some(texture) = self.cached_text(translated) {
-                            return Some(texture);
-                        }
-                    }
-                }
-                self.cached_text(key)
-            }
+            ImageSource::Text(sprite) => self.text_image(sprite, None, translate_text),
         }
     }
 
@@ -559,6 +579,14 @@ impl FrameAssets for Assets {
         } else {
             script_font
         }
+    }
+
+    fn text_sprite(
+        &self,
+        sprite: &Sprite,
+        default_font: Option<&str>,
+    ) -> Option<FrameTexture<'_>> {
+        self.text_image(sprite, default_font, true)
     }
 
     fn glyph(

@@ -248,3 +248,85 @@ end
     assert_eq!(clipped.transform.translation.to_array(), [8., 0.]);
     assert_eq!(clipped.clip.quad_size, [2., 3.]);
 }
+
+#[test]
+fn text_sprites_receive_filtered_default_font_while_preserving_spfont() {
+    use std::cell::RefCell;
+
+    struct FontRecordingAssets {
+        seen: RefCell<Vec<(String, Option<String>, Option<String>)>>,
+    }
+
+    impl FrameAssets for FontRecordingAssets {
+        fn image(&self, _: ImageSource<'_>) -> Option<FrameTexture<'_>> {
+            None
+        }
+
+        fn dialogue_font<'a>(&self, script_font: Option<&'a str>) -> Option<&'a str> {
+            script_font.map(|_| "filtered.ttf")
+        }
+
+        fn text_sprite(
+            &self,
+            sprite: &rnscripter::Sprite,
+            default_font: Option<&str>,
+        ) -> Option<FrameTexture<'_>> {
+            self.seen.borrow_mut().push((
+                sprite.image.clone(),
+                sprite.text_font.as_ref().map(|font| font.name.clone()),
+                default_font.map(str::to_owned),
+            ));
+            Some(texture(10))
+        }
+
+        fn glyph(
+            &self,
+            _: DialogueGlyph<'_>,
+            _: TextDirection,
+            _: bool,
+        ) -> Option<GlyphTexture<'_>> {
+            None
+        }
+    }
+
+    let program = Program::parse(
+        r#"*start
+defaultfont "default.ttf"
+lsp 1,":s/20,20;#ffffffTagged",0,0
+strsp 2,"Multiline",0,30,10,2,20,20,0,0,0,0,#ffffff
+spfont "custom.ttf",16,16,0,0,0,0
+lsp 3,":s/20,20;#ffffffExplicit",0,60
+print 1
+click
+end
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&program);
+    assert_eq!(vm.run(0, None, 100).unwrap(), Yield::Advance);
+    let assets = FontRecordingAssets {
+        seen: RefCell::default(),
+    };
+    let frame = project_frame(vm.scene(), Extent2D::new(320, 240), &assets).unwrap();
+    assert_eq!(frame.draw.commands.len(), 3);
+    assert_eq!(
+        assets.seen.borrow().as_slice(),
+        &[
+            (
+                ":s/20,20;#ffffffExplicit".to_owned(),
+                Some("custom.ttf".to_owned()),
+                Some("filtered.ttf".to_owned()),
+            ),
+            (
+                "Multiline".to_owned(),
+                None,
+                Some("filtered.ttf".to_owned()),
+            ),
+            (
+                ":s/20,20;#ffffffTagged".to_owned(),
+                None,
+                Some("filtered.ttf".to_owned()),
+            ),
+        ]
+    );
+}

@@ -68,6 +68,11 @@ impl Playback {
             .is_ok_and(|mixer| mixer.waves.contains_key(&0))
     }
 
+    pub(crate) fn bgm_playing(&self) -> bool {
+        self.midi.as_ref().is_some_and(midi::Worker::is_active)
+            || self.mixer.lock().is_ok_and(|mixer| mixer.bgm.is_some())
+    }
+
     fn start_device(&mut self) -> Result<(), String> {
         if self.attempted {
             return Ok(());
@@ -119,6 +124,10 @@ impl Playback {
         check_source_size(&bytes)?;
         let loop_start = (u64::from(offset_ms) * self.rate as u64 / 1000) as usize * self.channels;
         if bytes.starts_with(b"MThd") {
+            self.mixer
+                .lock()
+                .map_err(|_| "audio mixer is unavailable")?
+                .bgm = None;
             if self.midi.is_none() {
                 self.midi = Some(midi::Worker::start(
                     Arc::clone(&self.mixer),
@@ -728,5 +737,27 @@ mod tests {
         let mut resumed = [0.0; 6];
         mixer.mix(&mut resumed);
         assert_eq!(resumed, [0.125, -0.25, -0.5, -0.25, -0.5, -0.25]);
+    }
+
+    #[test]
+    fn bgm_playing_tracks_oneshot_completion_and_looping_tracks() {
+        let playback = Playback::new();
+        assert!(!playback.bgm_playing());
+        {
+            let mut mixer = playback.mixer.lock().unwrap();
+            mixer.bgm = Some(Track::new(vec![0.25, 0.5], false, 0));
+        }
+        assert!(playback.bgm_playing());
+        let mut output = [0.0; 2];
+        playback.mixer.lock().unwrap().mix(&mut output);
+        assert_eq!(output, [0.25, 0.5]);
+        assert!(!playback.bgm_playing());
+
+        {
+            let mut mixer = playback.mixer.lock().unwrap();
+            mixer.bgm = Some(Track::new(vec![0.25, 0.5], true, 0));
+        }
+        playback.mixer.lock().unwrap().mix(&mut output);
+        assert!(playback.bgm_playing());
     }
 }

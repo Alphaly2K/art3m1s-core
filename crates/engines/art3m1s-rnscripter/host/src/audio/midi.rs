@@ -71,6 +71,7 @@ struct Request {
 #[derive(Default)]
 struct Queue {
     pending: Option<Request>,
+    rendering: Option<u64>,
     generation: u64,
     closed: bool,
 }
@@ -113,6 +114,7 @@ impl Worker {
                         if queue.closed {
                             return;
                         }
+                        queue.rendering = Some(queue.generation);
                         (queue.pending.take().unwrap(), queue.generation)
                     };
                     let cancelled = || {
@@ -121,8 +123,11 @@ impl Worker {
                             .map_or(true, |queue| queue.closed || queue.generation != generation)
                     };
                     let result = prepare(&request.bytes, &cancelled);
-                    let Ok(queue) = state.lock() else { return };
+                    let Ok(mut queue) = state.lock() else { return };
                     if queue.closed || queue.generation != generation {
+                        if queue.rendering == Some(generation) {
+                            queue.rendering = None;
+                        }
                         continue;
                     }
                     match result {
@@ -134,11 +139,21 @@ impl Worker {
                                 .lock()
                                 .ok()
                                 .and_then(|mut mixer| mixer.bgm.replace(track));
+                            if queue.rendering == Some(generation) {
+                                queue.rendering = None;
+                            }
                             drop(queue);
                             drop(previous);
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            if queue.rendering == Some(generation) {
+                                queue.rendering = None;
+                            }
+                        }
                         Err(error) => {
+                            if queue.rendering == Some(generation) {
+                                queue.rendering = None;
+                            }
                             drop(queue);
                             crate::report_error(&format!(
                                 "cannot play {:?}: {error}",
@@ -177,6 +192,13 @@ impl Worker {
         drop(queue);
         drop(previous);
         Ok(())
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.queue.0.lock().is_ok_and(|queue| {
+            !queue.closed
+                && (queue.pending.is_some() || queue.rendering == Some(queue.generation))
+        })
     }
 
     pub(super) fn cancel(&self) {
@@ -338,20 +360,28 @@ mod tests {
             Ok(Some(vec![f32::from(id) / 10.0]))
         })
         .unwrap();
+        assert!(!worker.is_active());
         worker.prepare(vec![1], "first", true, 0, None).unwrap();
+        assert!(worker.is_active());
         assert_eq!(active.recv_timeout(timeout).unwrap(), 1);
+        assert!(worker.is_active());
         worker.prepare(vec![2], "queued", true, 0, None).unwrap();
         worker.prepare(vec![3], "latest", true, 0, None).unwrap();
+        assert!(worker.is_active());
         release.send(()).unwrap();
         assert!(cancelled_status.recv_timeout(timeout).unwrap());
         assert_eq!(active.recv_timeout(timeout).unwrap(), 3);
+        assert!(worker.is_active());
         assert!(mixer.lock().unwrap().bgm.is_none());
         release.send(()).unwrap();
         assert!(!cancelled_status.recv_timeout(timeout).unwrap());
         let until = Instant::now() + timeout;
-        while mixer.lock().unwrap().bgm.is_none() && Instant::now() < until {
+        while (mixer.lock().unwrap().bgm.is_none() || worker.is_active())
+            && Instant::now() < until
+        {
             thread::sleep(Duration::from_millis(1));
         }
+        assert!(!worker.is_active());
         {
             let mut mixer = mixer.lock().unwrap();
             assert!(mixer.bgm.is_some());
@@ -365,7 +395,9 @@ mod tests {
         worker.prepare(vec![4], "stopped", true, 0, None).unwrap();
         assert_eq!(active.recv_timeout(timeout).unwrap(), 4);
         worker.prepare(vec![5], "discarded", true, 0, None).unwrap();
+        assert!(worker.is_active());
         worker.cancel();
+        assert!(!worker.is_active());
         mixer.lock().unwrap().bgm = None;
         release.send(()).unwrap();
         assert!(cancelled_status.recv_timeout(timeout).unwrap());

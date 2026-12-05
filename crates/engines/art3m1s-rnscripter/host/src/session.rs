@@ -248,7 +248,7 @@ impl Session {
             return Ok(0);
         }
         let options = match &self.wait {
-            Wait::Choice(labels) => labels.as_slice(),
+            Wait::Choice(labels) if !self.dialogue_hidden => labels.as_slice(),
             _ => &[],
         };
         let display = self.display_scene(scene);
@@ -483,10 +483,10 @@ impl Session {
         for &button in &scene.buttons {
             add(ButtonHit::Atlas(button), button.rect);
         }
-        if !scene.sprites_hidden {
+        if !scene.transparent_button_hits || !scene.sprites_hidden {
             for button in &scene.sprite_buttons {
                 if let Some(sprite) = scene.sprites.get(&button.sprite_slot)
-                    && sprite.visible
+                    && (!scene.transparent_button_hits || sprite.visible)
                     && let Some((texture, width, _)) = self.sprite_sheet(sprite, true)
                 {
                     let [x, y] = button.hit_origin.unwrap_or([sprite.x, sprite.y]);
@@ -582,9 +582,12 @@ impl Session {
         self.set_host_pointer_position(x, y);
         let on_press = self.wait != Wait::Button || self.vm.button_activates_on_press();
         if pressed {
+            if self.input.is_none() && self.stop_auto_mode() {
+                return;
+            }
             self.release_pending[index] = !on_press;
             if !on_press {
-                if button == 1 && self.input.is_none() && !self.vm.auto_mode() {
+                if button == 1 && self.input.is_none() {
                     let hit = self.button_at(x, y);
                     self.dirty |= self.vm.set_button_pressed(hit);
                 }
@@ -723,7 +726,7 @@ impl Session {
             let Some(sprite) = scene.sprites.get(&button.sprite_slot) else {
                 continue;
             };
-            if !sprite.visible || scene.sprites_hidden {
+            if transparent && (!sprite.visible || scene.sprites_hidden) {
                 continue;
             }
             let Some((texture, width, cells)) = self.sprite_sheet(sprite, true) else {
@@ -804,19 +807,29 @@ impl Session {
         if sprite.layer_id().is_some() {
             return None;
         }
-        let (source, cells) = if let Some(style) = &sprite.multiline_text {
-            (ImageSource::Text(sprite), style.colors.len() as u32)
+        let (texture, cells) = if let Some(style) = &sprite.multiline_text {
+            let font = self
+                .assets
+                .dialogue_font(self.vm.scene().dialogue_font.as_deref());
+            (
+                self.assets.text_image(sprite, font, translate_text)?,
+                style.colors.len() as u32,
+            )
         } else if rnscripter::TextImageSpec::is_tagged(&sprite.image) {
             let spec = rnscripter::TextImageSpec::parse(&sprite.image).ok()?;
-            (ImageSource::Text(sprite), spec.colors.len() as u32)
+            let font = self
+                .assets
+                .dialogue_font(self.vm.scene().dialogue_font.as_deref());
+            (
+                self.assets.text_image(sprite, font, translate_text)?,
+                spec.colors.len() as u32,
+            )
         } else {
             let spec = ImageSpec::parse(&sprite.image, ImageTransparency::KeyTopLeft).ok()?;
-            (ImageSource::Raster(spec), u32::from(spec.cells))
-        };
-        let texture = if translate_text {
-            self.assets.image(source)?
-        } else {
-            self.assets.image_for_sprite_query(source)?
+            (
+                self.assets.image(ImageSource::Raster(spec))?,
+                u32::from(spec.cells),
+            )
         };
         let width = texture.extent.width.checked_div(cells)?;
         Some((texture, width, cells))
@@ -837,7 +850,11 @@ impl Session {
         };
         let click_key = matches!(key, 13 | 27 | 32);
         if self.wait == Wait::Button && self.menu.is_none() && !self.dialogue_hidden {
-            if key == KEY_F10 && fresh_press && self.open_script_menu() {
+            if key == KEY_F10
+                && !self.vm.captures_button_key(ButtonKey::Function(10))
+                && fresh_press
+                && self.open_script_menu()
+            {
                 return;
             }
             let input = self.button_key_input(key);
@@ -923,7 +940,10 @@ impl Session {
             self.menu_key(key);
             return;
         }
-        if key == KEY_F10 && self.open_script_menu() {
+        if key == KEY_F10
+            && !self.vm.captures_button_key(ButtonKey::Function(10))
+            && self.open_script_menu()
+        {
             return;
         }
         self.last_key = Some(key);
@@ -1047,9 +1067,13 @@ impl Session {
     fn run(&mut self) -> Result<Wait, String> {
         for _ in 0..MAX_REQUESTS_PER_TICK {
             self.vm.set_voice_playing(self.audio.voice_playing());
+            self.vm.set_bgm_playing(self.audio.bgm_playing());
             if matches!(
                 self.input,
-                Some(Input::ButtonKey(ButtonKey::Enter | ButtonKey::Space))
+                Some(
+                    Input::ButtonKey(ButtonKey::Enter | ButtonKey::Space)
+                        | Input::ButtonKeyDown(ButtonKey::Enter | ButtonKey::Space)
+                )
             ) {
                 self.update_button_hover();
             }
@@ -1086,8 +1110,6 @@ impl Session {
                     text,
                     yes_no,
                 } => Request::Message(MenuModal::script_confirmation(title, text, yes_no)),
-                Yield::FileExists(path) => Request::File(path.to_owned(), false),
-                Yield::ImageAccess(path) => Request::File(path.to_owned(), true),
                 Yield::CheckKey(name) => Request::Keys(name.to_ascii_lowercase()),
                 Yield::MovePointer(position) => Request::Pointer(position),
                 Yield::SpriteSize(sprite) => Request::Sprite(Box::new(sprite.clone())),
@@ -1104,8 +1126,11 @@ impl Session {
                 }
                 Yield::SaveScreenshot(path) => Request::SaveScreenshot(path.to_owned()),
                 Yield::DeleteScreenshot => Request::DeleteScreenshot,
-                request @ (Yield::ReadCsv(_) | Yield::WriteCsv { .. }) => {
-                    Request::Asset(AssetRequest::from_yield(request).expect("CSV asset request"))
+                request @ (Yield::FileExists(_)
+                | Yield::ImageAccess(_)
+                | Yield::ReadCsv(_)
+                | Yield::WriteCsv { .. }) => {
+                    Request::Asset(AssetRequest::from_yield(request).expect("asset request"))
                 }
             };
             self.log_script_warnings();
@@ -1138,14 +1163,6 @@ impl Session {
                         return Ok(Wait::System);
                     }
                     self.input = Some(Input::Advance);
-                }
-                Request::File(path, image) => {
-                    let exists = self.assets.read(&path).is_ok_and(|bytes| !bytes.is_empty());
-                    self.input = Some(if image {
-                        Input::ImageAccessed(exists)
-                    } else {
-                        Input::FileExists(exists)
-                    });
                 }
                 Request::Keys(name) => {
                     let pressed = key_code(&name).is_some_and(|key| {
@@ -1282,6 +1299,7 @@ impl Session {
         if self.dialogue_hidden {
             let mut display = scene.clone();
             display.text_window_visible = false;
+            display.choice_buttons.clear();
             return Some(display);
         }
         let needs_window = scene.text_window.is_none()
@@ -1331,7 +1349,6 @@ enum Request {
     Wait(Wait),
     System(SystemRequest),
     Message(MenuModal),
-    File(String, bool),
     Keys(String),
     Pointer([i32; 2]),
     Sprite(Box<rnscripter::Sprite>),

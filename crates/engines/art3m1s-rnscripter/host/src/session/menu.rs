@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use std::sync::LazyLock;
+
 use art3m1s_rnscripter::MenuRow;
 use rnscripter::host_menu::{MenuAction, MenuConfirmation, MenuModal};
 use rnscripter::{AudioEvent, Input, MenuBarAction, MenuBarEntry, MenuSound, SystemRequest};
@@ -12,10 +14,18 @@ const PREVIOUS_FONT_PAGE: usize = 1;
 const NEXT_FONT_PAGE: usize = 2;
 const FIRST_FONT_FAMILY: usize = 3;
 
+static AUTO_MODE_MENU: LazyLock<[MenuBarEntry; 1]> = LazyLock::new(|| {
+    [MenuBarEntry {
+        caption: String::from("Auto mode"),
+        action: MenuBarAction::System(SystemRequest::AutoMode),
+    }]
+});
+
 impl Session {
     pub(super) fn translate_menu_labels(&self, menu: &MenuModal) -> Vec<Option<String>> {
         let has_right_menu = self.vm.right_menu().is_some_and(|items| !items.is_empty());
-        let has_script_menu = matches!(self.menu_content, MenuContent::ScriptMenu(_));
+        let has_script_menu =
+            matches!(self.menu_content, MenuContent::ScriptMenu(_)) && self.vm.menu_bar().is_some();
         if !has_right_menu && !has_script_menu {
             return Vec::new();
         }
@@ -114,7 +124,10 @@ impl Session {
     }
 
     fn script_entries(&self, path: &[usize]) -> Option<&[MenuBarEntry]> {
-        let mut entries = self.vm.menu_bar()?;
+        let mut entries = self
+            .vm
+            .menu_bar()
+            .or_else(|| self.vm.auto_mode_menu().then_some(AUTO_MODE_MENU.as_slice()))?;
         for &index in path {
             let MenuBarAction::Submenu(children) = &entries.get(index)?.action else {
                 return None;
