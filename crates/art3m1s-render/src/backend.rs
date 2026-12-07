@@ -135,6 +135,9 @@ pub trait GpuBackend: TextureProvider {
     fn destroy_render_target(&mut self, target: RenderTargetId);
 
     fn resize(&mut self, extent: Extent2D) -> Result<(), String>;
+    fn set_offscreen_extent(&mut self, _extent: Extent2D) -> Result<(), String> {
+        Err("custom offscreen extent is unsupported by this backend".into())
+    }
     fn render_dimensions(&self) -> Option<RenderDimensions> {
         None
     }

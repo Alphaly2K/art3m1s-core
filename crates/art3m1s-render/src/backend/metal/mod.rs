@@ -1870,6 +1870,15 @@ impl GpuBackend for MetalBackend {
         Ok(())
     }
 
+    fn set_offscreen_extent(&mut self, extent: Extent2D) -> Result<(), String> {
+        if extent.is_empty() || self.surface.is_some() {
+            return Err("custom extent requires a nonempty offscreen target".into());
+        }
+        self.replace_scene_target(extent)?;
+        self.output_size = extent;
+        Ok(())
+    }
+
     fn render_dimensions(&self) -> Option<RenderDimensions> {
         Some(RenderDimensions::new(
             self.main_target.extent,

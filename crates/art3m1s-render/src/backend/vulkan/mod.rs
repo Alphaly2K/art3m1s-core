@@ -1925,6 +1925,15 @@ impl GpuBackend for VulkanBackend {
         self.replace_scene_target(render_size)?;
         Ok(())
     }
+    fn set_offscreen_extent(&mut self, extent: Extent2D) -> Result<(), String> {
+        if extent.is_empty() || self.swapchain.is_some() {
+            return Err("custom extent requires a nonempty offscreen target".into());
+        }
+        self.replace_scene_target(extent)?;
+        self.output_size = extent;
+        Ok(())
+    }
+
     fn render_dimensions(&self) -> Option<RenderDimensions> {
         Some(RenderDimensions::new(
             self.main.image.desc.extent,
@@ -2766,7 +2775,7 @@ impl VulkanBackend {
     fn clear_current(&mut self, target: TargetView, color: [f32; 4], rect: Option<[f32; 4]>) {
         self.ensure_pass(target);
         let command = self.active.as_ref().unwrap().command;
-        let r = scissor(rect, target.extent, target.extent).unwrap_or(vk::Rect2D {
+        let r = scissor(rect, self.scene_size, target.extent).unwrap_or(vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent: vk::Extent2D {
                 width: target.extent.width,

@@ -3,7 +3,9 @@
 //! that the Flutter frontend calls from its game loop.
 
 use crate::audio::AudioBackend;
-use crate::backend::{BackendInfo, BackendSelection, GpuBackend, NativeSurface};
+use crate::backend::{
+    BackendInfo, BackendSelection, Extent2D, FrameTarget, GpuBackend, NativeSurface,
+};
 use crate::compositor::Compositor;
 use crate::host_files::HostResources;
 use crate::render_pipeline::post_process::{
@@ -424,6 +426,41 @@ impl CoreRuntime {
             read_dirty: false,
             profiler: crate::profiler::RuntimeProfiler::new(),
         })
+    }
+
+    pub fn set_offscreen_resolution(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if self.raster_size() == (width, height) {
+            return Ok(());
+        }
+        self.gpu
+            .set_offscreen_extent(Extent2D::new(width, height))?;
+        self.last_submitted_frame = None;
+        self.frame_visual_dirty = true;
+        Ok(())
+    }
+
+    pub fn raster_size(&self) -> (u32, u32) {
+        self.gpu
+            .render_dimensions()
+            .map_or((self.stage_w, self.stage_h), |dimensions| {
+                (dimensions.render_size.width, dimensions.render_size.height)
+            })
+    }
+
+    pub fn try_capture_raster_into(&mut self, pixels: &mut [u8]) -> Result<(), String> {
+        let (width, height) = self.raster_size();
+        let extent = Extent2D::new(width, height);
+        let expected = extent.rgba8_len().ok_or("raster byte length overflow")?;
+        if pixels.len() < expected {
+            return Err("raster output buffer is too small".into());
+        }
+        self.gpu.begin_access();
+        let result = self.gpu.readback(FrameTarget::Main, extent, pixels);
+        self.gpu.end_access();
+        if result? != expected {
+            return Err("GPU readback did not produce the complete raster".into());
+        }
+        Ok(())
     }
 
     pub fn stage_width(&self) -> u32 {
