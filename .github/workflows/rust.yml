@@ -114,7 +114,9 @@ jobs:
         dart run bin/smoke.dart $library
     - name: Install Mesa EGL for the Linux pixel probe
       if: runner.os == 'Linux'
-      run: sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
     - name: Check GLSL ES rendering through EGL on Linux
       if: runner.os == 'Linux'
       run: bash scripts/test-host-v2-gl.sh
