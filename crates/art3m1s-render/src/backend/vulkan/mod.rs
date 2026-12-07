@@ -1558,11 +1558,11 @@ impl TextureProvider for VulkanBackend {
         if crate::naming::is_video_layer_texture_name(name) {
             return None;
         }
-        if let Some(src) = &self.source
-            && let Some(x) = src(name)
-            && let Some((w, h, p)) = decode_rgba(&x)
-        {
-            return self.upload_rgba_render_only(name, w, h, &p);
+        if let Some(source) = &self.source {
+            let bytes = source(name)?;
+            if let Some((width, height, pixels)) = decode_rgba(&bytes) {
+                return self.upload_rgba_render_only(name, width, height, &pixels);
+            }
         }
         let n = 256;
         let mut p = vec![0; n * n * 4];

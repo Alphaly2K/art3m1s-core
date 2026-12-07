@@ -1319,13 +1319,11 @@ impl TextureProvider for GlTextureProvider {
                         log::warn!("纹理解码失败，回退占位: {name}");
                     }
                 },
-                None => {
-                    log::warn!("素材不存在，回退占位: {name}");
-                }
+                None => return None,
             }
         }
 
-        // 2) 取不到或解码失败 → 回退占位纹理（按名缓存，保证句柄稳定）。
+        // Hosts without an asset source and invalid image data use the diagnostic texture.
         let (size, pixels) = self.placeholder_pixels();
         let entry = unsafe { self.try_create_texture(size, size, &pixels) }?;
         self.cache.insert(name.to_string(), entry);

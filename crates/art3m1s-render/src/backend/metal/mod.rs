@@ -1539,15 +1539,15 @@ impl TextureProvider for MetalBackend {
             return None;
         }
 
-        if let Some(source) = &self.source
-            && let Some(bytes) = source(name)
-            && let Some((width, height, rgba)) = decode_rgba(&bytes)
-        {
-            let desc = TextureDesc::sampled_rgba8(width, height);
-            return self
-                .insert_texture(name, desc, TextureData::Rgba8(&rgba), false)
-                .ok()
-                .and_then(|id| self.textures.get(&id).map(|texture| (id, texture.info)));
+        if let Some(source) = &self.source {
+            let bytes = source(name)?;
+            if let Some((width, height, rgba)) = decode_rgba(&bytes) {
+                let desc = TextureDesc::sampled_rgba8(width, height);
+                return self
+                    .insert_texture(name, desc, TextureData::Rgba8(&rgba), false)
+                    .ok()
+                    .and_then(|id| self.textures.get(&id).map(|texture| (id, texture.info)));
+            }
         }
 
         let size = 256u32;
