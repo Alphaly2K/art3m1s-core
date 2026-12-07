@@ -270,6 +270,12 @@ impl CoreRuntime {
             WaitReason::ScenarioTween { mode } => {
                 self.skip_active() || mode != 1 || self.is_text_reveal_complete()
             }
+            WaitReason::Generic | WaitReason::Generic0
+                if self.debug_skip_active.load(Ordering::SeqCst) =>
+            {
+                self.reveal_text_for_skip();
+                true
+            }
             _ => {
                 if advance_requested {
                     if !self.is_text_reveal_complete() {
