@@ -1705,16 +1705,13 @@ impl TextureProvider for MetalBackend {
     }
 
     fn pixels_of(&mut self, name: &str) -> Option<(u32, u32, Vec<u8>)> {
-        let id = self
-            .names
-            .get(name)
-            .copied()
-            .or_else(|| self.resolve(name).map(|x| x.0))?;
-        let texture = self.textures.get(&id)?;
-        let PixelStorage::Rgba(rgba) = &texture.cpu_pixels else {
-            return None;
-        };
-        Some((texture.info.width, texture.info.height, rgba.clone()))
+        if let Some(texture) = self.names.get(name).and_then(|id| self.textures.get(id))
+            && let PixelStorage::Rgba(rgba) = &texture.cpu_pixels
+        {
+            return Some((texture.info.width, texture.info.height, rgba.clone()));
+        }
+        let source = self.source.as_ref()?;
+        decode_rgba(&source(name)?)
     }
 }
 

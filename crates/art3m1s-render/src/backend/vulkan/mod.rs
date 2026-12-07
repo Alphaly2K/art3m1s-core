@@ -1743,17 +1743,13 @@ impl TextureProvider for VulkanBackend {
         self.upload_rgba(&n, w, h, &f)
     }
     fn pixels_of(&mut self, n: &str) -> Option<(u32, u32, Vec<u8>)> {
-        let id = self
-            .names
-            .get(n)
-            .copied()
-            .or_else(|| self.resolve(n).map(|x| x.0))?;
-        let t = self.textures.get(&id)?;
-        if let PixelStorage::Rgba(x) = &t.cpu {
-            Some((t.info.width, t.info.height, x.clone()))
-        } else {
-            None
+        if let Some(texture) = self.names.get(n).and_then(|id| self.textures.get(id))
+            && let PixelStorage::Rgba(pixels) = &texture.cpu
+        {
+            return Some((texture.info.width, texture.info.height, pixels.clone()));
         }
+        let source = self.source.as_ref()?;
+        decode_rgba(&source(n)?)
     }
 }
 
