@@ -44,6 +44,7 @@ impl Compositor {
     /// `clickablethreshold` 判为透明。`clickablethreshold` 是 Artemis 的指针命中
     /// 阈值：纹理像素 alpha 低于或等于该阈值时对指针透明（不吃事件）。图层自身 alpha
     /// 只影响渲染，不应让脚本用 alpha=0 做出的不可见热区失效。
+    /// 阈值 255 仍允许完全不透明的像素命中。
     ///
     /// 命中用图层 left/top/width/height 做 AABB 判定。没有可推断宽高的纯分组节点跳过。
     pub fn hit_test(&self, x: f32, y: f32, provider: &mut dyn TextureProvider) -> Option<String> {
@@ -196,7 +197,12 @@ impl Compositor {
             None => props.alpha.unwrap_or(255) as i32, // 无法采样时退回图层 alpha
         };
 
-        hit_alpha <= threshold
+        // Populated save slots select 255 to require a fully opaque hit.
+        if threshold == 255 {
+            hit_alpha < threshold
+        } else {
+            hit_alpha <= threshold
+        }
     }
 }
 
