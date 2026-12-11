@@ -59,7 +59,7 @@ Lua 侧注入 `__engine`，并暴露常用 Artemis API：
 - `e:var(name)`：始终以字符串读取变量，缺失时返回 `"0"`。
 - `e:getFrameNumber()`：当前逻辑帧号；`e:getScriptSize(file)`：已加载脚本的指令数，与 `getScriptBlock` 共用索引。
 - `e:file(path)` / `e:isFileExists(path)`：委托 `EngineCallbacks`。
-- `e:include(path)`：读取并在同一个 Lua VM 执行 Lua 文件。
+- `e:include(path)`：读取并在同一个 Lua VM 执行 Lua 文件；目标不存在时静默跳过，其他读取或执行错误仍抛给脚本。
 - `e:getMousePoint()`、`e:isPush()`、`e:isDown()`、`e:isUpEdge()` 等：委托宿主输入快照。
 - `e:setEventHandler{onEnterFrame=..., onSave=..., onLoad=...}`：注册 runtime 回调。
 

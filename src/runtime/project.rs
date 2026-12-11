@@ -155,12 +155,9 @@ impl CoreRuntime {
         self.interpreter
             .set_file_loader(Box::new(move |name: &str| {
                 let resolved = magic_path::resolve_path(&magic_paths_loader, name);
-                resources.read_file(&resolved).map_err(|m| {
-                    asb_interpreter::Error::IoError(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        m,
-                    ))
-                })
+                resources
+                    .read_file(&resolved)
+                    .map_err(crate::host_files::interpreter_file_error)
             }));
     }
 

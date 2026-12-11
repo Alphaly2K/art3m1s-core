@@ -478,6 +478,10 @@ pub struct EngineContext {
 /// 文件读取器：给定虚拟路径返回原始字节。与
 /// [`ScriptFileLoader`](crate::event::ScriptFileLoader) 同型，但用 `Arc` 以便在
 /// 解释器与 [`EngineContext`] 之间共享同一个加载器。
+///
+/// 读取器用 [`Error::is_not_found`](crate::Error::is_not_found) 表达“目标不存在”，
+/// 与可续行 IO 的 include 语义一致：这类缺失由 `e:include` 静默跳过，其他读取
+/// 错误仍是致命错误。
 pub type FileReader = Arc<dyn Fn(&str) -> crate::error::Result<Vec<u8>> + Send + Sync>;
 
 pub(crate) const MESSAGE_LAYER_STATE_PREAPPLIED: &str = "__art3m1s_message_layer_state_preapplied";
@@ -903,8 +907,17 @@ impl UserData for EngineApi {
                 return Ok(());
             };
 
-            let bytes = reader(&path)
-                .map_err(|e| mlua::Error::external(format!("include 读取 {path} 失败: {e}")))?;
+            let bytes = match reader(&path) {
+                Ok(bytes) => bytes,
+                // 与 io_continuation.luau 的 include 保持一致：目标不存在时静默
+                // 跳过，脚本继续执行；真正的读取失败仍然抛给脚本。
+                Err(error) if error.is_not_found() => return Ok(()),
+                Err(error) => {
+                    return Err(mlua::Error::external(format!(
+                        "include 读取 {path} 失败: {error}"
+                    )));
+                }
+            };
 
             // lua.load 接受 &[u8]，文本源码与 luac 字节码均可。
             lua.load(&bytes[..])
@@ -2124,6 +2137,54 @@ mod tests {
             .unwrap();
 
         assert_eq!((first, last), (0.1, 1.0));
+    }
+
+    #[test]
+    fn missing_include_target_is_skipped() {
+        let lua = Lua::new();
+        let mut engine_ctx = EngineContext::new(Box::new(EmoteProbe::default()));
+        engine_ctx.file_reader = Some(Arc::new(|path| {
+            Err(crate::Error::IoError(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("not found: {path}"),
+            )))
+        }));
+        init_lua_engine_api(&lua, Arc::new(Mutex::new(engine_ctx))).unwrap();
+
+        lua.load(
+            r#"
+            __engine:include("system/missing.lua")
+            continued = true
+            "#,
+        )
+        .exec()
+        .unwrap();
+
+        let continued: bool = lua.globals().get("continued").unwrap();
+        assert!(continued);
+    }
+
+    #[test]
+    fn include_read_failure_still_raises() {
+        let lua = Lua::new();
+        let mut engine_ctx = EngineContext::new(Box::new(EmoteProbe::default()));
+        engine_ctx.file_reader = Some(Arc::new(|_| {
+            Err(crate::Error::IoError(std::io::Error::other(
+                "device failure",
+            )))
+        }));
+        init_lua_engine_api(&lua, Arc::new(Mutex::new(engine_ctx))).unwrap();
+
+        let error = lua
+            .load(r#"__engine:include("system/broken.lua")"#)
+            .exec()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("include 读取 system/broken.lua 失败"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -1077,6 +1077,35 @@ technique technique0 { }
     }
 
     #[test]
+    fn sampler_state_fields_are_parsed_as_sampler_states() {
+        let source = r#"
+texture textureBack;
+sampler samplerBack = sampler_state {
+    texture = <textureBack>;
+    MinFilter = LINEAR;
+    MagFilter = LINEAR;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+void ps(float2 texCoord0 : TEXCOORD0, out float4 result : COLOR0)
+{
+    result = tex2D(samplerBack, texCoord0);
+}
+"#;
+        let (normalized, states) = normalize_artemis_hlsl("raster", source.as_bytes()).unwrap();
+        assert!(normalized.contains(
+            "#define samplerBack(uv) art3m1s_texture_back.Sample(art3m1s_sampler_1, uv)"
+        ));
+        let sampler = states
+            .get(&(DEFAULT_SAMPLER_BINDING + 1))
+            .expect("explicit sampler state");
+        assert_eq!(sampler.min, ShaderFilter::Linear);
+        assert_eq!(sampler.mag, ShaderFilter::Linear);
+        assert_eq!(sampler.address_u, ShaderAddress::Clamp);
+        assert_eq!(sampler.address_v, ShaderAddress::Clamp);
+    }
+
+    #[test]
     fn comment_masking_preserves_byte_offsets_and_quoted_slashes() {
         let source =
             "/* 中文注释 */\nconst char* url = \"https://example.invalid\";\nvoid ps() { }";

@@ -717,7 +717,7 @@ e:now()  -- 毫秒
 e:random()  -- 0.0-1.0
 
 -- 文件
-e:include("path")
+e:include("path")  -- 目标不存在时跳过；读取、编译或执行错误抛给脚本
 e:isFileExists("path")
 e:file{command="copy", src="a", dst="b"}
 

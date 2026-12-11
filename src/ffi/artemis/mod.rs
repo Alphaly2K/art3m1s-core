@@ -235,7 +235,7 @@ const CHUNK: usize = 65536;
 const MAX_SINGLE: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn request_file(path: &str) -> Result<Vec<u8>, String> {
-    let total = query_size(path).ok_or_else(|| format!("not found: {path}"))?;
+    let total = query_size(path).ok_or_else(|| crate::host_files::missing_resource(path))?;
     if total == 0 {
         return Ok(Vec::new());
     }
