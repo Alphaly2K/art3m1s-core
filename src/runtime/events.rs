@@ -295,17 +295,36 @@ impl CoreRuntime {
                     hide,
                     autohide,
                 } => {
-                    // [mouse]：移动/隐藏光标与 autohide 计时都属宿主职责；
-                    // 缺省参数按 None 序列化为 null，宿主"保持当前设置"。
-                    self.host.emit_ui(
-                        "mouse",
-                        serde_json::json!({
-                            "left": left,
-                            "top": top,
-                            "hide": hide,
-                            "autohide": autohide,
-                        }),
-                    );
+                    // The native engine moves its own cursor synchronously, so a
+                    // script that warps the pointer and then re-reads
+                    // getMousePoint() sees the new point at once. Hosts only echo
+                    // the OS cursor back on a later frame, so the game's
+                    // cursor-follow animation would keep interpolating from a
+                    // stale point and stop short of its target. Mirror the
+                    // requested point into the input snapshot before forwarding.
+                    self.feed_mouse_axes(*left, *top);
+                    // `mouse_reset` parks the pointer at (stage width, stage
+                    // height) for one frame and moves it back. The native engine
+                    // treats that as internal state, but a host cursor really
+                    // travels there, so relaying it makes the pointer flash in
+                    // the corner. A position outside the stage has no meaning for
+                    // the OS cursor; the snapshot above already has it.
+                    let on_stage = !matches!(left, Some(x) if *x < 0 || *x >= self.stage_w as i32)
+                        && !matches!(top, Some(y) if *y < 0 || *y >= self.stage_h as i32);
+                    let positioned = on_stage && (left.is_some() || top.is_some());
+                    // [mouse]：隐藏状态与 autohide 计时立即下发；位置也逐条转发，
+                    // 让游戏的追尾动画在宿主上真的一帧一步地走过去。
+                    if positioned || hide.is_some() || autohide.is_some() {
+                        self.host.emit_ui(
+                            "mouse",
+                            serde_json::json!({
+                                "left": if positioned { *left } else { None },
+                                "top": if positioned { *top } else { None },
+                                "hide": hide,
+                                "autohide": autohide,
+                            }),
+                        );
+                    }
                 }
                 Event::OpenBrowser { url } => {
                     // [openbrowser]：宿主用系统默认浏览器打开（Flutter url_launcher）。
