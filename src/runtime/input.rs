@@ -46,6 +46,13 @@ impl CoreRuntime {
         s.feed_touch(id, phase, x, y);
     }
 
+    /// 宿主滚轮入口：`delta_y` 以行（detent）为单位，正值=向上；
+    /// 快照层把它换算成 136/137 的按下与抬起边沿。
+    pub fn feed_wheel(&self, delta_y: f64) {
+        let mut s = self.input.lock().unwrap();
+        s.feed_wheel(delta_y);
+    }
+
     pub fn feed_key_down(&self, vk: u32) {
         let mut s = self.input.lock().unwrap();
         if s.keys_down.insert(vk) {

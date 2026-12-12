@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::magic_path;
+use super::control::{KEY_WHEEL_DOWN, KEY_WHEEL_UP};
 use crate::host_files::HostResources;
 
 pub(super) type LayerInfoTable =
@@ -122,6 +123,8 @@ pub(super) struct InputSnapshot {
     pub touch_control: TouchControl,
     /// 本帧检测到的 flick 位移向量（up 时按阈值判定后置入），供脚本查询/清帧。
     pub flick_edge: Option<(i32, i32)>,
+    /// 高精度滚轮的小数行数余额；凑满一格才产生一次按键边沿。
+    pub wheel_accum: f64,
 }
 
 impl InputSnapshot {
@@ -135,6 +138,7 @@ impl InputSnapshot {
         self.keys_pressed_at.clear();
         self.touches.clear();
         self.touch_control = TouchControl::default();
+        self.wheel_accum = 0.0;
         self.clear_edges();
     }
 
@@ -207,6 +211,30 @@ impl InputSnapshot {
             // 未知阶段：忽略（协议只定义 0/1/2）。
             _ => {}
         }
+    }
+
+    /// 宿主投喂一次滚轮事件。`delta_y` 以行（detent）为单位，正值=向上。
+    ///
+    /// Artemis 把滚轮当作两个离散按键（136=上、137=下），没有"按住"状态。
+    /// 高精度滚轮会送来小数行数，这里按整数格累积，每凑满一格就在本帧给出
+    /// 按下与抬起两个边沿，让 keyconfig role 与 `UserInput` 各触发一次。
+    pub fn feed_wheel(&mut self, delta_y: f64) {
+        if !delta_y.is_finite() {
+            return;
+        }
+        self.wheel_accum += delta_y;
+        let notches = self.wheel_accum.trunc();
+        self.wheel_accum -= notches;
+        if notches == 0.0 {
+            return;
+        }
+        let key = if notches > 0.0 {
+            KEY_WHEEL_UP
+        } else {
+            KEY_WHEEL_DOWN
+        };
+        self.keys_down_edge.insert(key);
+        self.keys_up_edge.insert(key);
     }
 
     /// getTouchCount：当前活跃触摸点数量（不含本帧已松开待清除的？—— up 点在
@@ -822,6 +850,48 @@ mod tests {
         assert!(input.keys_pressed_at.is_empty());
         assert!(input.touches.is_empty());
         assert!(input.touch_control.touch_hold_enabled);
+    }
+
+    #[test]
+    fn wheel_accumulates_fractional_rows_into_key_edges() {
+        let mut input = InputSnapshot::default();
+
+        // 高精度滚轮：0.4 + 0.4 不足一格，仍不产生边沿。
+        input.feed_wheel(0.4);
+        input.feed_wheel(0.4);
+        assert!(input.keys_down_edge.is_empty());
+        assert!((input.wheel_accum - 0.8).abs() < 1e-9);
+
+        // 再 0.4 凑满一格：滚轮上 = 136，同一帧给出按下与抬起。
+        input.feed_wheel(0.4);
+        assert!(input.keys_down_edge.contains(&136));
+        assert!(input.keys_up_edge.contains(&136));
+        assert!(!input.keys_down.contains(&136));
+        assert!((input.wheel_accum - 0.2).abs() < 1e-9);
+
+        // 反向一格：滚轮下 = 137，余额继续往下累计。
+        input.clear_edges();
+        input.feed_wheel(-1.5);
+        assert!(input.keys_down_edge.contains(&137));
+        assert!(input.keys_up_edge.contains(&137));
+        assert!((input.wheel_accum + 0.3).abs() < 1e-9);
+
+        // 非有限增量直接丢弃，不污染余额。
+        input.clear_edges();
+        input.feed_wheel(f64::NAN);
+        assert!(input.keys_down_edge.is_empty());
+        assert!((input.wheel_accum + 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reset_all_drops_pending_wheel_remainder() {
+        let mut input = InputSnapshot::default();
+        input.feed_wheel(0.5);
+        assert!(input.wheel_accum > 0.0);
+        input.reset_all();
+        assert_eq!(input.wheel_accum, 0.0);
+        assert!(input.keys_down_edge.is_empty());
+        assert!(input.keys_up_edge.is_empty());
     }
 
     #[test]
