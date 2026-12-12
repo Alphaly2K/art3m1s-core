@@ -902,7 +902,7 @@ impl FontState {
     /// 取回溯日志第 `page` 页（0 起，0=最旧页）的再现标签集
     /// （var system=get_backlog_tags）。
     ///
-    /// `allfont=true` 时在开头附上再现页首字体的 `[font …]` 标签。
+    /// `allfont=true` 时在开头附上再现页首字体的 `font,key,value,…` 令牌串。
     /// 页码越界返回 None。
     pub fn get_backlog_tags(&self, page: usize, allfont: bool) -> Option<Vec<String>> {
         self.backlog
@@ -912,14 +912,32 @@ impl FontState {
 
     /// 取消息层 `id` 当前显示文本的再现标签集（var system=get_message_tags）。
     ///
-    /// `allfont=true` 时在开头附上页首字体的 `[font …]` 标签。
-    /// 目标层不存在返回 None。
+    /// `allfont=true` 时在开头附上页首字体的 `font,key,value,…` 令牌串。
+    /// 脚本会遍历全部 font 令牌取参数（size、spacebottom 等），本页内后来
+    /// 应用的字体标签同样在列表里，所以页首快照不是唯一来源。
+    ///
+    /// `id` 为空或 "0"（`e:var` 对未定义变量返回的哨兵）时落到活动消息层：
+    /// 脚本可能在收到 `[chgmsg]` 之前就查询本层，而引擎侧始终存在一个当前
+    /// 消息层。其余未知 id 仍返回 None。
     pub fn get_message_tags(&self, id: &str, allfont: bool) -> Option<Vec<String>> {
-        let layer = self.layers.get(id)?;
+        let id = id.trim();
+        let layer = match self.layers.get(id) {
+            Some(layer) => layer,
+            None if id.is_empty() || id == "0" => {
+                let active = self.active_layer.as_deref()?;
+                self.layers.get(active)?
+            }
+            None => return None,
+        };
         let mut out = Vec::with_capacity(layer.page_tags.len() + 1);
-        if allfont && !layer.page_font.is_empty() {
-            let font_tag = BacklogTag::Font(layer.page_font.clone());
-            out.push(font_tag.to_tag_string());
+        if allfont {
+            // 页首快照可能落后于本页中途应用的字体标签；用当前生效的字体覆盖，
+            // 保证 allfont 条目里始终带着正在使用的 size、spacebottom 等参数。
+            let mut font = layer.page_font.clone();
+            font.extend(layer.font.to_raw());
+            if !font.is_empty() {
+                out.push(BacklogTag::Font(font).to_tag_string());
+            }
         }
         out.extend(layer.page_tags.iter().map(BacklogTag::to_tag_string));
         Some(out)

@@ -766,36 +766,27 @@ mod tests {
     fn snapshot_accessors_follow_pseudo_array_conventions() {
         let mut snap = BacklogSnapshot::default();
         snap.pages.push((
-            vec!["[print data=\"页0\"]".to_string()],
-            vec![
-                "[font size=\"40\"]".to_string(),
-                "[print data=\"页0\"]".to_string(),
-            ],
+            vec!["print,data,页0".to_string()],
+            vec!["font,size,40".to_string(), "print,data,页0".to_string()],
         ));
         snap.message_layers.insert(
             "adv01".to_string(),
             (
-                vec!["[print data=\"当前\"]".to_string()],
-                vec![
-                    "[font size=\"40\"]".to_string(),
-                    "[print data=\"当前\"]".to_string(),
-                ],
+                vec!["print,data,当前".to_string()],
+                vec!["font,size,40".to_string(), "print,data,当前".to_string()],
             ),
         );
 
         // get_backlog_size
         assert_eq!(snap.backlog_size(), 1);
         // get_backlog_tags：allfont=0/1 两套、越界 None
-        assert_eq!(
-            snap.backlog_tags(0, false).unwrap(),
-            vec!["[print data=\"页0\"]"]
-        );
+        assert_eq!(snap.backlog_tags(0, false).unwrap(), vec!["print,data,页0"]);
         assert_eq!(snap.backlog_tags(0, true).unwrap().len(), 2);
         assert!(snap.backlog_tags(1, false).is_none());
         // get_message_tags：按 id 查、不存在 None
         assert_eq!(
             snap.message_tags("adv01", false).unwrap(),
-            vec!["[print data=\"当前\"]"]
+            vec!["print,data,当前"]
         );
         assert_eq!(snap.message_tags("adv01", true).unwrap().len(), 2);
         assert!(snap.message_tags("missing", false).is_none());
@@ -819,17 +810,17 @@ mod tests {
         assert_eq!(snap.backlog_size(), 2);
         assert_eq!(
             snap.backlog_tags(0, false).unwrap(),
-            vec!["[print data=\"第一页\"]"]
+            vec!["print,data,第一页"]
         );
         assert_eq!(
             snap.backlog_tags(1, false).unwrap(),
-            vec!["[print data=\"第二页\"]"]
+            vec!["print,data,第二页"]
         );
         // 默认消息层当前文本再现标签
         let msg = snap
             .message_tags(crate::text::glyph::DEFAULT_MESSAGE_LAYER, false)
             .unwrap();
-        assert_eq!(msg, vec!["[print data=\"当前行\"]"]);
+        assert_eq!(msg, vec!["print,data,当前行"]);
     }
 
     #[test]
@@ -842,13 +833,13 @@ mod tests {
         let with_font = snap
             .message_tags(crate::text::glyph::DEFAULT_MESSAGE_LAYER, true)
             .unwrap();
-        // allfont=1 时以页首字体的 [font …] 开头
-        assert_eq!(with_font[0], "[font size=\"40\"]");
+        // allfont=1 时以页首字体的 font 令牌串开头
+        assert_eq!(with_font[0], "font,size,40");
         // allfont=0 时不含字体标签
         let no_font = snap
             .message_tags(crate::text::glyph::DEFAULT_MESSAGE_LAYER, false)
             .unwrap();
-        assert_eq!(no_font, vec!["[print data=\"あ\"]"]);
+        assert_eq!(no_font, vec!["print,data,あ"]);
     }
 
     // ── 任务 #3：lyprop `~` 消息层绑定 ──
