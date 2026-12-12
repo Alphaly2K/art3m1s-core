@@ -428,17 +428,27 @@ impl CoreRuntime {
         })
     }
 
+    /// Sets the offscreen output size while preserving stage coordinates. `0×0`
+    /// follows the stage size again. The raster never shrinks below the stage, so
+    /// hosts read the resulting size from [`Self::raster_size`].
     pub fn set_offscreen_resolution(&mut self, width: u32, height: u32) -> Result<(), String> {
-        if self.raster_size() == (width, height) {
-            return Ok(());
+        let _host_scope = self.host.enter();
+        let extent = (width != 0 || height != 0).then(|| Extent2D::new(width, height));
+        let before = self.raster_size();
+        self.gpu.begin_access();
+        let result = self.gpu.set_offscreen_extent(extent);
+        self.gpu.end_access();
+        result?;
+        if self.raster_size() != before {
+            // The new SceneColor target is empty, so damage-limited repaint would leave holes.
+            self.last_rendered_scene = None;
+            self.last_submitted_frame = None;
+            self.frame_visual_dirty = true;
         }
-        self.gpu
-            .set_offscreen_extent(Extent2D::new(width, height))?;
-        self.last_submitted_frame = None;
-        self.frame_visual_dirty = true;
         Ok(())
     }
 
+    /// Size of the SceneColor target read by [`Self::try_capture_raster_into`].
     pub fn raster_size(&self) -> (u32, u32) {
         self.gpu
             .render_dimensions()
@@ -447,7 +457,9 @@ impl CoreRuntime {
             })
     }
 
-    pub fn try_capture_raster_into(&mut self, pixels: &mut [u8]) -> Result<(), String> {
+    /// Reads the most recently rendered SceneColor target without scaling it to the stage.
+    pub fn try_capture_raster_into(&mut self, pixels: &mut [u8]) -> Result<usize, String> {
+        let _host_scope = self.host.enter();
         let (width, height) = self.raster_size();
         let extent = Extent2D::new(width, height);
         let expected = extent.rgba8_len().ok_or("raster byte length overflow")?;
@@ -460,7 +472,7 @@ impl CoreRuntime {
         if result? != expected {
             return Err("GPU readback did not produce the complete raster".into());
         }
-        Ok(())
+        Ok(expected)
     }
 
     pub fn stage_width(&self) -> u32 {

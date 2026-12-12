@@ -4,12 +4,13 @@ use super::{
     art3m1s_probe_caption, art3m1s_runtime_advance_and_present, art3m1s_runtime_advance_and_render,
     art3m1s_runtime_advance_without_render, art3m1s_runtime_backend_capabilities,
     art3m1s_runtime_clear_external_surface, art3m1s_runtime_configure_spatial_upscale,
-    art3m1s_runtime_create, art3m1s_runtime_destroy, art3m1s_runtime_feed_click,
+    art3m1s_runtime_capture_raster, art3m1s_runtime_create, art3m1s_runtime_destroy, art3m1s_runtime_feed_click,
     art3m1s_runtime_feed_key, art3m1s_runtime_feed_mouse, art3m1s_runtime_feed_mouse_button,
     art3m1s_runtime_feed_touch, art3m1s_runtime_is_exit_requested, art3m1s_runtime_load_project,
     art3m1s_runtime_load_project_bytes, art3m1s_runtime_notify_lifecycle,
     art3m1s_runtime_notify_sound_finished, art3m1s_runtime_notify_video_finished,
     art3m1s_runtime_pixel_buffer_size, art3m1s_runtime_profiler_snapshot,
+    art3m1s_runtime_raster_size, art3m1s_runtime_set_offscreen_resolution,
     art3m1s_runtime_set_external_surface, art3m1s_runtime_set_profiler_enabled,
     art3m1s_runtime_set_render_quality_preset, art3m1s_runtime_set_reported_os,
     art3m1s_runtime_set_resources, art3m1s_runtime_set_string_variable, art3m1s_runtime_set_volume,
@@ -95,6 +96,9 @@ type RuntimeSetStringVariableFn =
 type RuntimeSetRuntimeMediaEnabledFn = unsafe extern "C" fn(*mut CoreRuntime, i32);
 type RuntimeUploadVideoLayerFrameFn =
     unsafe extern "C" fn(*mut CoreRuntime, *const c_char, u32, u32, *const u8, usize) -> i32;
+type RuntimeSetOffscreenResolutionFn = unsafe extern "C" fn(*mut CoreRuntime, u32, u32) -> i32;
+type RuntimeRasterSizeFn = unsafe extern "C" fn(*const CoreRuntime, *mut u32, *mut u32) -> i32;
+type RuntimeCaptureRasterFn = unsafe extern "C" fn(*mut CoreRuntime, *mut u8, u32) -> u32;
 
 #[repr(C)]
 pub struct Art3m1sApiV1 {
@@ -174,6 +178,9 @@ pub struct Art3m1sApiV1 {
     pub set_font_override: Option<unsafe extern "C" fn(*const u8, i32) -> i32>,
     pub clear_font_override: Option<unsafe extern "C" fn()>,
     pub runtime_upload_video_layer_frame: Option<RuntimeUploadVideoLayerFrameFn>,
+    pub runtime_set_offscreen_resolution: Option<RuntimeSetOffscreenResolutionFn>,
+    pub runtime_raster_size: Option<RuntimeRasterSizeFn>,
+    pub runtime_capture_raster: Option<RuntimeCaptureRasterFn>,
 }
 
 static API_V1: Art3m1sApiV1 = Art3m1sApiV1 {
@@ -242,6 +249,9 @@ static API_V1: Art3m1sApiV1 = Art3m1sApiV1 {
     set_font_override: Some(art3m1s_set_font_override),
     clear_font_override: Some(art3m1s_clear_font_override),
     runtime_upload_video_layer_frame: Some(art3m1s_runtime_upload_video_layer_frame),
+    runtime_set_offscreen_resolution: Some(art3m1s_runtime_set_offscreen_resolution),
+    runtime_raster_size: Some(art3m1s_runtime_raster_size),
+    runtime_capture_raster: Some(art3m1s_runtime_capture_raster),
 };
 
 /// Returns the process-lifetime v1 API table.
@@ -354,6 +364,9 @@ mod tests {
             set_font_override,
             clear_font_override,
             runtime_upload_video_layer_frame,
+            runtime_set_offscreen_resolution,
+            runtime_raster_size,
+            runtime_capture_raster,
         );
         assert_eq!(layout.len(), slots.len());
         for (index, ((name, offset, present), expected)) in

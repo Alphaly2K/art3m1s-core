@@ -262,6 +262,7 @@ pub struct VulkanBackend {
     antialias_ready: bool,
     scene_size: Extent2D,
     output_size: Extent2D,
+    offscreen_output: Option<Extent2D>,
     post_process: PostProcessPipeline,
     active: Option<ActiveFrame>,
     textures: HashMap<TextureId, VulkanTexture>,
@@ -495,6 +496,7 @@ impl VulkanBackend {
             main,
             scene_size: Extent2D::new(width, height),
             output_size: Extent2D::new(width, height),
+            offscreen_output: None,
             post_process: PostProcessPipeline::default(),
             antialias_target: None,
             antialias_ready: false,
@@ -1911,7 +1913,7 @@ impl GpuBackend for VulkanBackend {
         let had_surface = self.swapchain.is_some();
         self.scene_size = e;
         if !had_surface {
-            self.output_size = e;
+            self.output_size = self.offscreen_output.unwrap_or(e);
         } else {
             self.recreate_swapchain(self.output_size)?;
         }
@@ -1921,12 +1923,20 @@ impl GpuBackend for VulkanBackend {
         self.replace_scene_target(render_size)?;
         Ok(())
     }
-    fn set_offscreen_extent(&mut self, extent: Extent2D) -> Result<(), String> {
-        if extent.is_empty() || self.swapchain.is_some() {
-            return Err("custom extent requires a nonempty offscreen target".into());
+    fn set_offscreen_extent(&mut self, extent: Option<Extent2D>) -> Result<(), String> {
+        if self.swapchain.is_some() {
+            return Err("custom offscreen extent requires no native surface".into());
         }
-        self.replace_scene_target(extent)?;
-        self.output_size = extent;
+        if extent.is_some_and(|extent| extent.is_empty()) {
+            return Err("empty Vulkan offscreen extent".into());
+        }
+        let output = extent.unwrap_or(self.scene_size);
+        let render_size = self.post_process.resolve_render_size(self.scene_size, output);
+        if render_size != self.main.image.desc.extent {
+            self.replace_scene_target(render_size)?;
+        }
+        self.offscreen_output = extent;
+        self.output_size = output;
         Ok(())
     }
 
@@ -2259,7 +2269,7 @@ impl GpuBackend for VulkanBackend {
     fn clear_native_surface(&mut self) {
         self.destroy_swapchain();
         self.clear_antialias_target();
-        self.output_size = self.scene_size;
+        self.output_size = self.offscreen_output.unwrap_or(self.scene_size);
         let extent = self
             .post_process
             .resolve_render_size(self.scene_size, self.output_size);

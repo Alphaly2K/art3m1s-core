@@ -178,7 +178,10 @@ pub trait GpuBackend: TextureProvider {
     fn destroy_render_target(&mut self, target: RenderTargetId);
 
     fn resize(&mut self, extent: Extent2D) -> Result<(), String>;
-    fn set_offscreen_extent(&mut self, _extent: Extent2D) -> Result<(), String> {
+    /// Sets the output size used while no native surface is attached. `None` follows the
+    /// stage size. The SceneColor target is still derived from the post-process pipeline,
+    /// so it is never smaller than the stage.
+    fn set_offscreen_extent(&mut self, _extent: Option<Extent2D>) -> Result<(), String> {
         Err("custom offscreen extent is unsupported by this backend".into())
     }
     fn render_dimensions(&self) -> Option<RenderDimensions> {
