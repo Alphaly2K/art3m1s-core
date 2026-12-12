@@ -270,6 +270,8 @@ impl CoreRuntime {
             WaitReason::ScenarioTween { mode } => {
                 self.skip_active() || mode != 1 || self.is_text_reveal_complete()
             }
+            // debugSkip fast-forwards through every click wait until `[stop exskip]` or
+            // setScriptStatus(0) clears it; the requested index is not used as a target.
             WaitReason::Generic | WaitReason::Generic0
                 if self.debug_skip_active.load(Ordering::SeqCst) =>
             {

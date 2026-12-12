@@ -618,7 +618,8 @@ impl EngineCallbacks for FfiCallbacks {
 
     fn debug_skip(&self, index: i64) {
         if index > 0 {
-            // The runtime publishes the status. A direct write would be read as setScriptStatus.
+            // The runtime publishes status 4 at its next status sync. A direct write would be
+            // read as setScriptStatus and force a stop.
             self.debug_skip_active.store(true, Ordering::SeqCst);
         }
     }
