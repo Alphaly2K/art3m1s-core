@@ -91,6 +91,7 @@ impl ShaderValueType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShaderUniformReflection {
     pub name: String,
     pub offset: u32,
@@ -822,8 +823,9 @@ fn normalize_globals<'a>(name: &str, source: &'a str) -> Result<Globals<'a>, Sha
                 format!("unsupported Artemis global declaration: {statement}"),
             ));
         }
+        // Register bindings and initializers do not affect the generated uniform block.
         let declaration = statement[kind.len()..]
-            .split('=')
+            .split(['=', ':'])
             .next()
             .unwrap_or("")
             .trim();
@@ -1061,6 +1063,17 @@ technique technique0 { }
         );
         assert!(normalized.contains("#define alpha art3m1s_opacity"));
         assert!(normalized.contains("float4 fore = tex2D(samplerFore, texCoord1);"));
+    }
+
+    #[test]
+    fn normalization_ignores_register_bindings() {
+        let source = SEPIA.replace(
+            "float red;",
+            "float red : register(c0);\nfloat2 offsets [ 3 ] : register(c1);",
+        );
+        let (normalized, _) = normalize_artemis_hlsl("sepia", source.as_bytes()).unwrap();
+        assert!(normalized.contains("float red;"));
+        assert!(normalized.contains("float2 offsets[3];"));
     }
 
     #[test]
