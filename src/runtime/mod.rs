@@ -3,7 +3,9 @@
 //! that the Flutter frontend calls from its game loop.
 
 use crate::audio::AudioBackend;
-use crate::backend::{BackendInfo, BackendSelection, GpuBackend, NativeSurface};
+use crate::backend::{
+    BackendInfo, BackendSelection, Extent2D, FrameTarget, GpuBackend, NativeSurface,
+};
 use crate::compositor::Compositor;
 use crate::host_files::HostResources;
 use crate::render_pipeline::post_process::{
@@ -194,9 +196,11 @@ impl CoreRuntime {
     /// formats require it.
     pub fn configure_post_process(&mut self, pipeline: PostProcessPipeline) -> Result<(), String> {
         let _host_scope = self.host.enter();
+        let before = self.raster_size();
         self.gpu.begin_access();
         let result = self.gpu.configure_post_process(pipeline);
         self.gpu.end_access();
+        self.invalidate_frame_if_raster_changed(before);
         result
     }
 
@@ -426,6 +430,56 @@ impl CoreRuntime {
         })
     }
 
+    /// Sets the offscreen output size while preserving stage coordinates. `0×0`
+    /// follows the stage size again. The raster never shrinks below the stage, so
+    /// hosts read the resulting size from [`Self::raster_size`].
+    pub fn set_offscreen_resolution(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let _host_scope = self.host.enter();
+        let extent = (width != 0 || height != 0).then(|| Extent2D::new(width, height));
+        let before = self.raster_size();
+        self.gpu.begin_access();
+        let result = self.gpu.set_offscreen_extent(extent);
+        self.gpu.end_access();
+        self.invalidate_frame_if_raster_changed(before);
+        result
+    }
+
+    /// A replaced SceneColor target starts empty, so damage-limited repaint would leave holes.
+    fn invalidate_frame_if_raster_changed(&mut self, before: (u32, u32)) {
+        if self.raster_size() != before {
+            self.last_rendered_scene = None;
+            self.last_submitted_frame = None;
+            self.frame_visual_dirty = true;
+        }
+    }
+
+    /// Size of the SceneColor target read by [`Self::try_capture_raster_into`].
+    pub fn raster_size(&self) -> (u32, u32) {
+        self.gpu
+            .render_dimensions()
+            .map_or((self.stage_w, self.stage_h), |dimensions| {
+                (dimensions.render_size.width, dimensions.render_size.height)
+            })
+    }
+
+    /// Reads the most recently rendered SceneColor target without scaling it to the stage.
+    pub fn try_capture_raster_into(&mut self, pixels: &mut [u8]) -> Result<usize, String> {
+        let _host_scope = self.host.enter();
+        let (width, height) = self.raster_size();
+        let extent = Extent2D::new(width, height);
+        let expected = extent.rgba8_len().ok_or("raster byte length overflow")?;
+        if pixels.len() < expected {
+            return Err("raster output buffer is too small".into());
+        }
+        self.gpu.begin_access();
+        let result = self.gpu.readback(FrameTarget::Main, extent, pixels);
+        self.gpu.end_access();
+        if result? != expected {
+            return Err("GPU readback did not produce the complete raster".into());
+        }
+        Ok(expected)
+    }
+
     pub fn stage_width(&self) -> u32 {
         self.stage_w
     }
@@ -511,9 +565,11 @@ impl CoreRuntime {
 
     pub fn clear_native_surface(&mut self) {
         let _host_scope = self.host.enter();
+        let before = self.raster_size();
         self.gpu.begin_access();
         self.gpu.clear_native_surface();
         self.gpu.end_access();
+        self.invalidate_frame_if_raster_changed(before);
     }
 
     /// Advances logic and presents a changed frame through the host texture.

@@ -1390,6 +1390,19 @@ mod tests {
             None,
             "alpha equal to clickablethreshold must not hit"
         );
+
+        c.apply_event(&Event::Layer(LayerEvent::SetProperties {
+            id: "dock".into(),
+            properties: HashMap::from([("clickablethreshold".into(), "255".into())]),
+        }));
+        assert_eq!(
+            c.hit_test(50.0, 50.0, &mut opaque_provider).as_deref(),
+            Some("dock")
+        );
+        assert_eq!(
+            c.hit_test(50.0, 50.0, &mut AlphaProvider { alpha: 254 }),
+            None
+        );
     }
 
     #[test]

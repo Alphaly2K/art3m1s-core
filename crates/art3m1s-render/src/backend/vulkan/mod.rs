@@ -262,6 +262,7 @@ pub struct VulkanBackend {
     antialias_ready: bool,
     scene_size: Extent2D,
     output_size: Extent2D,
+    offscreen_output: Option<Extent2D>,
     post_process: PostProcessPipeline,
     active: Option<ActiveFrame>,
     textures: HashMap<TextureId, VulkanTexture>,
@@ -270,7 +271,7 @@ pub struct VulkanBackend {
     groups: Vec<PrivateTarget>,
     masks: Vec<PrivateTarget>,
     swapchain: Option<Swapchain>,
-    source: Option<Box<AssetSource>>,
+    source: Option<CachedAssetSource>,
     next_texture: u64,
     next_target: u64,
     revision: u64,
@@ -495,6 +496,7 @@ impl VulkanBackend {
             main,
             scene_size: Extent2D::new(width, height),
             output_size: Extent2D::new(width, height),
+            offscreen_output: None,
             post_process: PostProcessPipeline::default(),
             antialias_target: None,
             antialias_ready: false,
@@ -1558,11 +1560,11 @@ impl TextureProvider for VulkanBackend {
         if crate::naming::is_video_layer_texture_name(name) {
             return None;
         }
-        if let Some(src) = &self.source
-            && let Some(x) = src(name)
-            && let Some((w, h, p)) = decode_rgba(&x)
-        {
-            return self.upload_rgba_render_only(name, w, h, &p);
+        if let Some(source) = &self.source {
+            let bytes = source.read(name)?;
+            if let Some((width, height, pixels)) = decode_rgba(&bytes) {
+                return self.upload_rgba_render_only(name, width, height, &pixels);
+            }
         }
         let n = 256;
         let mut p = vec![0; n * n * 4];
@@ -1743,17 +1745,13 @@ impl TextureProvider for VulkanBackend {
         self.upload_rgba(&n, w, h, &f)
     }
     fn pixels_of(&mut self, n: &str) -> Option<(u32, u32, Vec<u8>)> {
-        let id = self
-            .names
-            .get(n)
-            .copied()
-            .or_else(|| self.resolve(n).map(|x| x.0))?;
-        let t = self.textures.get(&id)?;
-        if let PixelStorage::Rgba(x) = &t.cpu {
-            Some((t.info.width, t.info.height, x.clone()))
-        } else {
-            None
+        if let Some(texture) = self.names.get(n).and_then(|id| self.textures.get(id))
+            && let PixelStorage::Rgba(pixels) = &texture.cpu
+        {
+            return Some((texture.info.width, texture.info.height, pixels.clone()));
         }
+        let source = self.source.as_ref()?;
+        decode_rgba(&source.read(n)?)
     }
 }
 
@@ -1915,7 +1913,7 @@ impl GpuBackend for VulkanBackend {
         let had_surface = self.swapchain.is_some();
         self.scene_size = e;
         if !had_surface {
-            self.output_size = e;
+            self.output_size = self.offscreen_output.unwrap_or(e);
         } else {
             self.recreate_swapchain(self.output_size)?;
         }
@@ -1925,6 +1923,23 @@ impl GpuBackend for VulkanBackend {
         self.replace_scene_target(render_size)?;
         Ok(())
     }
+    fn set_offscreen_extent(&mut self, extent: Option<Extent2D>) -> Result<(), String> {
+        if self.swapchain.is_some() {
+            return Err("custom offscreen extent requires no native surface".into());
+        }
+        if extent.is_some_and(|extent| extent.is_empty()) {
+            return Err("empty Vulkan offscreen extent".into());
+        }
+        let output = extent.unwrap_or(self.scene_size);
+        let render_size = self.post_process.resolve_render_size(self.scene_size, output);
+        if render_size != self.main.image.desc.extent {
+            self.replace_scene_target(render_size)?;
+        }
+        self.offscreen_output = extent;
+        self.output_size = output;
+        Ok(())
+    }
+
     fn render_dimensions(&self) -> Option<RenderDimensions> {
         Some(RenderDimensions::new(
             self.main.image.desc.extent,
@@ -2157,7 +2172,7 @@ impl GpuBackend for VulkanBackend {
         for id in ids {
             self.remove_texture(id);
         }
-        self.source = Some(s)
+        self.source = Some(CachedAssetSource::new(s))
     }
     fn cached_texture_info(&self, n: &str) -> Option<TextureInfo> {
         self.names
@@ -2254,7 +2269,7 @@ impl GpuBackend for VulkanBackend {
     fn clear_native_surface(&mut self) {
         self.destroy_swapchain();
         self.clear_antialias_target();
-        self.output_size = self.scene_size;
+        self.output_size = self.offscreen_output.unwrap_or(self.scene_size);
         let extent = self
             .post_process
             .resolve_render_size(self.scene_size, self.output_size);
@@ -2766,7 +2781,7 @@ impl VulkanBackend {
     fn clear_current(&mut self, target: TargetView, color: [f32; 4], rect: Option<[f32; 4]>) {
         self.ensure_pass(target);
         let command = self.active.as_ref().unwrap().command;
-        let r = scissor(rect, target.extent, target.extent).unwrap_or(vk::Rect2D {
+        let r = scissor(rect, self.scene_size, target.extent).unwrap_or(vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent: vk::Extent2D {
                 width: target.extent.width,

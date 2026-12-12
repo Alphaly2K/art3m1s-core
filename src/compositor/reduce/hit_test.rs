@@ -44,6 +44,7 @@ impl Compositor {
     /// `clickablethreshold` 判为透明。`clickablethreshold` 是 Artemis 的指针命中
     /// 阈值：纹理像素 alpha 低于或等于该阈值时对指针透明（不吃事件）。图层自身 alpha
     /// 只影响渲染，不应让脚本用 alpha=0 做出的不可见热区失效。
+    /// 例外：阈值 255 时 alpha 为 255 的像素仍命中，因此 254 与 255 效果相同。
     ///
     /// 命中用图层 left/top/width/height 做 AABB 判定。没有可推断宽高的纯分组节点跳过。
     pub fn hit_test(&self, x: f32, y: f32, provider: &mut dyn TextureProvider) -> Option<String> {
@@ -196,7 +197,13 @@ impl Compositor {
             None => props.alpha.unwrap_or(255) as i32, // 无法采样时退回图层 alpha
         };
 
-        hit_alpha <= threshold
+        // Taken literally, "alpha above the threshold" makes 255 reject every pixel, yet
+        // scripts use 255 on clickable controls to mean "fully opaque pixels only".
+        if threshold == 255 {
+            hit_alpha < threshold
+        } else {
+            hit_alpha <= threshold
+        }
     }
 }
 
