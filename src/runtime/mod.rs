@@ -196,9 +196,11 @@ impl CoreRuntime {
     /// formats require it.
     pub fn configure_post_process(&mut self, pipeline: PostProcessPipeline) -> Result<(), String> {
         let _host_scope = self.host.enter();
+        let before = self.raster_size();
         self.gpu.begin_access();
         let result = self.gpu.configure_post_process(pipeline);
         self.gpu.end_access();
+        self.invalidate_frame_if_raster_changed(before);
         result
     }
 
@@ -438,14 +440,17 @@ impl CoreRuntime {
         self.gpu.begin_access();
         let result = self.gpu.set_offscreen_extent(extent);
         self.gpu.end_access();
-        result?;
+        self.invalidate_frame_if_raster_changed(before);
+        result
+    }
+
+    /// A replaced SceneColor target starts empty, so damage-limited repaint would leave holes.
+    fn invalidate_frame_if_raster_changed(&mut self, before: (u32, u32)) {
         if self.raster_size() != before {
-            // The new SceneColor target is empty, so damage-limited repaint would leave holes.
             self.last_rendered_scene = None;
             self.last_submitted_frame = None;
             self.frame_visual_dirty = true;
         }
-        Ok(())
     }
 
     /// Size of the SceneColor target read by [`Self::try_capture_raster_into`].
@@ -560,9 +565,11 @@ impl CoreRuntime {
 
     pub fn clear_native_surface(&mut self) {
         let _host_scope = self.host.enter();
+        let before = self.raster_size();
         self.gpu.begin_access();
         self.gpu.clear_native_surface();
         self.gpu.end_access();
+        self.invalidate_frame_if_raster_changed(before);
     }
 
     /// Advances logic and presents a changed frame through the host texture.
