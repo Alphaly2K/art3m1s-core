@@ -42,6 +42,8 @@ jobs:
       run: bash scripts/check-artemis-exports.sh legacy target/debug/libart3m1s_core.so
     - name: Run tests
       run: ./scripts/test-all.sh
+    - name: Test render crate with runtime shaders
+      run: cargo test --locked --lib --manifest-path crates/art3m1s-render/Cargo.toml --features gl,runtime-shader
 
   artemis-v2:
     strategy:
