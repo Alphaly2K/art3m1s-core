@@ -1525,10 +1525,22 @@ struct GlslUniform {
 }
 
 impl GlslUniform {
+    /// Matches the uniform-buffer backends: excess values are dropped and a partial
+    /// trailing element is zero-filled.
     fn set(&self, gl: &glow::Context, values: &[f32]) {
-        if values.is_empty() || values.len() > self.len || values.len() % self.width != 0 {
+        let values = &values[..values.len().min(self.len)];
+        if values.is_empty() {
             return;
         }
+        let padded;
+        let values = if values.len() % self.width == 0 {
+            values
+        } else {
+            let mut buffer = values.to_vec();
+            buffer.resize(values.len().next_multiple_of(self.width), 0.0);
+            padded = buffer;
+            &padded
+        };
         let location = Some(&self.location);
         unsafe {
             match self.width {

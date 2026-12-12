@@ -40,6 +40,9 @@ native-size 输出纹理，因此不能作为 MetalFX 输出质量的验证。�
 - `resize` 更新逻辑场景尺寸，并按当前 output size 和 render scale 重建 SceneColor。
 - 修改 render scale 只在计算出的物理尺寸变化时重建 SceneColor。
 - 修改原生 surface 会更新 `output_size` 并重新解析 render size，不改变逻辑场景尺寸。
+- 未绑定原生 surface 时，Vulkan 与 Metal 可设置离屏 output size，SceneColor 同样按
+  render scale 解析，不小于逻辑舞台。该设置在 `resize` 和解绑 surface 后保留，设为
+  跟随舞台后恢复默认；绑定 surface 期间以 surface 尺寸为准，不接受修改。
 - Metal 将仍可能被在途 command buffer 引用的旧目标放入延迟回收队列。
 - Vulkan 在替换 SceneColor 前等待相关提交完成，并清理依赖旧目标的缓存。
 - group/mask 中间目标跟随 SceneColor 的物理尺寸并按需缓存。

@@ -34,6 +34,49 @@ pub mod vulkan;
 /// Resource name to encoded image bytes.
 pub type AssetSource = dyn Fn(&str) -> Option<Vec<u8>>;
 
+/// Remembers names the host reported as absent. Missing artwork is not cached as a
+/// texture, so without this every frame and hit test would query the host again.
+#[cfg(any(
+    feature = "gl",
+    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "vulkan",
+        any(target_os = "android", target_os = "windows", target_os = "linux")
+    )
+))]
+pub(crate) struct CachedAssetSource {
+    read: Box<AssetSource>,
+    missing: std::cell::RefCell<HashSet<String>>,
+}
+
+#[cfg(any(
+    feature = "gl",
+    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "vulkan",
+        any(target_os = "android", target_os = "windows", target_os = "linux")
+    )
+))]
+impl CachedAssetSource {
+    pub(crate) fn new(read: Box<AssetSource>) -> Self {
+        Self {
+            read,
+            missing: Default::default(),
+        }
+    }
+
+    pub(crate) fn read(&self, name: &str) -> Option<Vec<u8>> {
+        if self.missing.borrow().contains(name) {
+            return None;
+        }
+        let bytes = (self.read)(name);
+        if bytes.is_none() {
+            self.missing.borrow_mut().insert(name.to_owned());
+        }
+        bytes
+    }
+}
+
 /// Backend-neutral description of the pixels repainted in an internal target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RenderRegion {
@@ -135,6 +178,12 @@ pub trait GpuBackend: TextureProvider {
     fn destroy_render_target(&mut self, target: RenderTargetId);
 
     fn resize(&mut self, extent: Extent2D) -> Result<(), String>;
+    /// Sets the output size used while no native surface is attached. `None` follows the
+    /// stage size. The SceneColor target is still derived from the post-process pipeline,
+    /// so it is never smaller than the stage.
+    fn set_offscreen_extent(&mut self, _extent: Option<Extent2D>) -> Result<(), String> {
+        Err("custom offscreen extent is unsupported by this backend".into())
+    }
     fn render_dimensions(&self) -> Option<RenderDimensions> {
         None
     }
@@ -345,5 +394,24 @@ mod tests {
             RenderRegion::from_damage(Some([1.0, 2.0, 3.0, 4.0])).damage(),
             Some([1.0, 2.0, 3.0, 4.0])
         );
+    }
+
+    #[cfg(feature = "gl")]
+    #[test]
+    fn missing_assets_are_requested_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let source = CachedAssetSource::new(Box::new(move |name: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (name == "present").then(|| vec![1])
+        }));
+        for _ in 0..3 {
+            assert_eq!(source.read("missing"), None);
+            assert_eq!(source.read("present"), Some(vec![1]));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 }

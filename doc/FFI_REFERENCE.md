@@ -120,6 +120,12 @@ typedef int32_t (*ArtRuntimeUploadVideoLayerFrameFn)(CoreRuntime *rt, const char
                                                      uint32_t width, uint32_t height,
                                                      const uint8_t *rgba,
                                                      size_t rgba_len);
+typedef int32_t (*ArtRuntimeSetOffscreenResolutionFn)(CoreRuntime *rt, uint32_t width,
+                                                      uint32_t height);
+typedef int32_t (*ArtRuntimeRasterSizeFn)(const CoreRuntime *rt, uint32_t *width,
+                                          uint32_t *height);
+typedef uint32_t (*ArtRuntimeCaptureRasterFn)(CoreRuntime *rt, uint8_t *out_pixels,
+                                              uint32_t capacity);
 
 typedef struct ArtHostEventHeaderV1 {
     uint32_t abi_version;
@@ -196,6 +202,9 @@ typedef struct Art3m1sApiV1 {
     ArtSetFontOverrideFn set_font_override;
     ArtClearFontOverrideFn clear_font_override;
     ArtRuntimeUploadVideoLayerFrameFn runtime_upload_video_layer_frame;
+    ArtRuntimeSetOffscreenResolutionFn runtime_set_offscreen_resolution;
+    ArtRuntimeRasterSizeFn runtime_raster_size;
+    ArtRuntimeCaptureRasterFn runtime_capture_raster;
 } Art3m1sApiV1;
 
 /* Primary Artemis facade symbol. Flat migration symbols, if present, are not
@@ -772,6 +781,9 @@ Host 先调用 `host_events_create()`，再调用
 | `is_exit_requested` | 1 已请求退出，0 未请求 | 不会自动 destroy；NULL=0 |
 | `notify_lifecycle` | 无返回 | state 枚举见下表 |
 | `set_profiler_enabled` | 无返回 | per-runtime；读取仍与其他调用串行 |
+| `set_offscreen_resolution` | 1 设置离屏 output size；`0×0` 恢复跟随舞台 | 0 无效/已绑定 surface/backend 不支持；舞台坐标不变 |
+| `raster_size` | 1 写入 SceneColor 宽高 | 0 参数为 NULL；尺寸可能大于请求值，不小于舞台 |
+| `capture_raster` | 写入 `raster_size` 宽×高×4 字节 RGBA | 0 容量不足/回读失败/panic；读取最近一次渲染结果 |
 | `profiler_snapshot` | 写入字节数；out=NULL 或 capacity=0 时返回所需容量 | 缓冲小返回负的所需容量；NULL rt=-1；无 NUL；可能要扩容重试 |
 
 返回约定并不统一，特别是 load 的 `0` 才是成功，不能全部按布尔解读。
@@ -791,6 +803,11 @@ CGL 仅 macOS 可用。ANGLE 创建失败会尝试 CGL，因此 create 成功不
 `runtime_configure_spatial_upscale(rt, scale, sharpness)` 原子设置 spatial pass 与
 SceneColor 比例，供 Host 实现固定 1.5x、2x 或固定输出分辨率；不支持 spatial 的 backend
 应由 Host 根据 `runtime_backend_capabilities` 选择 native fallback。
+
+离屏高分辨率输出按以下顺序调用：未绑定 surface 时调用 `runtime_set_offscreen_resolution`，
+再调用一次 `runtime_advance_and_render` 渲染新尺寸，然后用 `runtime_raster_size` 分配缓冲并
+调用 `runtime_capture_raster`。`advance_and_render` 仍输出舞台尺寸。当前仅 Vulkan 与 Metal
+backend 支持该设置，表结构比旧版多 3 个槽，旧 Host 可按 `struct_size` 判断是否可用。
 
 
 

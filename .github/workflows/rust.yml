@@ -42,6 +42,8 @@ jobs:
       run: bash scripts/check-artemis-exports.sh legacy target/debug/libart3m1s_core.so
     - name: Run tests
       run: ./scripts/test-all.sh
+    - name: Test render crate with runtime shaders
+      run: cargo test --locked --lib --manifest-path crates/art3m1s-render/Cargo.toml --features gl,runtime-shader
 
   artemis-v2:
     strategy:
@@ -114,7 +116,9 @@ jobs:
         dart run bin/smoke.dart $library
     - name: Install Mesa EGL for the Linux pixel probe
       if: runner.os == 'Linux'
-      run: sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
     - name: Check GLSL ES rendering through EGL on Linux
       if: runner.os == 'Linux'
       run: bash scripts/test-host-v2-gl.sh

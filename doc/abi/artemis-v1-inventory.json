@@ -5,8 +5,8 @@
   "method": "Source declaration and API_V1 initializer inventory, not compiled reachability or linked dynamic-symbol verification",
   "scope": "Artemis migration only; other engine and PFS source export intents recorded as frozen/independent boundaries",
   "counts": {
-    "v1_function_slots": 59,
-    "artemis_c_abi_implementations": 85,
+    "v1_function_slots": 62,
+    "artemis_c_abi_implementations": 88,
     "implementations_not_in_v1": 26,
     "artemis_explicit_query_exports": 1,
     "other_engine_explicit_query_exports": 8,
@@ -79,7 +79,10 @@
       "set_damage_visualization",
       "set_font_override",
       "clear_font_override",
-      "runtime_upload_video_layer_frame"
+      "runtime_upload_video_layer_frame",
+      "runtime_set_offscreen_resolution",
+      "runtime_raster_size",
+      "runtime_capture_raster"
     ],
     "availability": "facade gated by gl-backend OR metal-backend OR vulkan-backend",
     "optional_slots": {
@@ -478,6 +481,39 @@
       "line": 1185,
       "signature": "pub unsafe extern \"C\" fn art3m1s_runtime_pixel_buffer_size(rt: *const CoreRuntime) -> u32",
       "v1_table_field": "runtime_pixel_buffer_size",
+      "individual_no_mangle_export": false,
+      "migration_group": "host_renderer",
+      "proposed_destination": "Host renderer SDK configuration/execution; core exposes versioned frame semantics and resources",
+      "availability": "source declaration; cfg not evaluated"
+    },
+    {
+      "name": "art3m1s_runtime_set_offscreen_resolution",
+      "source": "src/ffi/artemis/mod.rs",
+      "line": 710,
+      "signature": "pub(crate) unsafe extern \"C\" fn art3m1s_runtime_set_offscreen_resolution( rt: *mut CoreRuntime, width: u32, height: u32, ) -> c_int",
+      "v1_table_field": "runtime_set_offscreen_resolution",
+      "individual_no_mangle_export": false,
+      "migration_group": "host_renderer",
+      "proposed_destination": "Host renderer SDK configuration/execution; core exposes versioned frame semantics and resources",
+      "availability": "source declaration; cfg not evaluated"
+    },
+    {
+      "name": "art3m1s_runtime_raster_size",
+      "source": "src/ffi/artemis/mod.rs",
+      "line": 742,
+      "signature": "pub(crate) unsafe extern \"C\" fn art3m1s_runtime_raster_size( rt: *const CoreRuntime, width: *mut u32, height: *mut u32, ) -> c_int",
+      "v1_table_field": "runtime_raster_size",
+      "individual_no_mangle_export": false,
+      "migration_group": "host_renderer",
+      "proposed_destination": "Host renderer SDK configuration/execution; core exposes versioned frame semantics and resources",
+      "availability": "source declaration; cfg not evaluated"
+    },
+    {
+      "name": "art3m1s_runtime_capture_raster",
+      "source": "src/ffi/artemis/mod.rs",
+      "line": 765,
+      "signature": "pub(crate) unsafe extern \"C\" fn art3m1s_runtime_capture_raster( rt: *mut CoreRuntime, out_pixels: *mut u8, out_capacity: u32, ) -> u32",
+      "v1_table_field": "runtime_capture_raster",
       "individual_no_mangle_export": false,
       "migration_group": "host_renderer",
       "proposed_destination": "Host renderer SDK configuration/execution; core exposes versioned frame semantics and resources",

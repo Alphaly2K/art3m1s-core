@@ -91,11 +91,14 @@ impl ShaderValueType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShaderUniformReflection {
     pub name: String,
     pub offset: u32,
     pub size: u32,
     pub value_type: ShaderValueType,
+    pub element_count: u32,
+    pub element_stride: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,9 +312,15 @@ impl ShaderReflection {
                 continue;
             };
             let start = uniform.offset as usize;
-            let available = (uniform.size as usize / 4).min(uniform.value_type.value_count());
+            let components = uniform.value_type.value_count();
+            let available = uniform.element_count as usize * components;
             for (index, value) in values.iter().copied().take(available).enumerate() {
-                let offset = start + index * 4;
+                let element = index / components;
+                let component = index % components;
+                let offset = start + element * uniform.element_stride as usize + component * 4;
+                if offset + 4 > start + uniform.size as usize {
+                    break;
+                }
                 if let Some(target) = bytes.get_mut(offset..offset + 4) {
                     target.copy_from_slice(&value.to_le_bytes());
                 }
@@ -516,7 +525,29 @@ fn reflect(name: &str, spirv: &[u32]) -> Result<ShaderReflection, ShaderCompileE
             let description = compiler.type_description(member.id).map_err(|error| {
                 ShaderCompileError::new(name, format!("uniform member reflection failed: {error}"))
             })?;
-            let value_type = match description.inner {
+            let (uniform_type, element_count) = match description.inner {
+                TypeInner::Array {
+                    base, dimensions, ..
+                } => {
+                    let [spirv_cross2::reflect::ArrayDimension::Literal(count)] =
+                        dimensions.as_slice()
+                    else {
+                        return Err(ShaderCompileError::new(
+                            name,
+                            format!("unsupported array dimensions for {member_name}"),
+                        ));
+                    };
+                    let element = compiler.type_description(base).map_err(|error| {
+                        ShaderCompileError::new(
+                            name,
+                            format!("array member reflection failed: {error}"),
+                        )
+                    })?;
+                    (element.inner, *count)
+                }
+                value => (value, 1),
+            };
+            let value_type = match uniform_type {
                 TypeInner::Scalar(_) => ShaderValueType::Float,
                 TypeInner::Vector { width: 2, .. } => ShaderValueType::Float2,
                 TypeInner::Vector { width: 3, .. } => ShaderValueType::Float3,
@@ -538,6 +569,10 @@ fn reflect(name: &str, spirv: &[u32]) -> Result<ShaderReflection, ShaderCompileE
                 offset: member.offset,
                 size: u32::try_from(member.size).unwrap_or(u32::MAX),
                 value_type,
+                element_count,
+                element_stride: member
+                    .array_stride
+                    .unwrap_or((value_type.value_count() * 4) as u32),
             });
         }
     }
@@ -782,36 +817,48 @@ fn normalize_globals<'a>(name: &str, source: &'a str) -> Result<Globals<'a>, Sha
             }
             _ => {}
         }
-        let mut parts = statement.split_whitespace();
-        let Some(kind) = parts.next() else { continue };
-        let Some(uniform_name) = parts.next() else {
-            return Err(ShaderCompileError::new(
-                name,
-                format!("invalid global declaration: {statement}"),
-            ));
-        };
         if !matches!(kind, "float" | "float2" | "float3" | "float4") {
             return Err(ShaderCompileError::new(
                 name,
                 format!("unsupported Artemis global declaration: {statement}"),
             ));
         }
-        if matches!(uniform_name, "alpha" | "colorMultiply") {
-            continue;
-        }
-        if !uniform_name
+        // Register bindings and initializers do not affect the generated uniform block.
+        let declaration = statement[kind.len()..]
+            .split(['=', ':'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let identifier_length = declaration
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count();
+        let (uniform_name, dimensions) = declaration.split_at(identifier_length);
+        let dimensions = dimensions.trim();
+        if uniform_name.is_empty() || uniform_name.as_bytes()[0].is_ascii_digit() {
             return Err(ShaderCompileError::new(
                 name,
-                format!("invalid uniform name: {uniform_name}"),
+                format!("invalid uniform name: {declaration}"),
             ));
+        }
+        if dimensions.is_empty() && matches!(uniform_name, "alpha" | "colorMultiply") {
+            continue;
         }
         globals.uniforms.push_str("    ");
         globals.uniforms.push_str(kind);
         globals.uniforms.push(' ');
         globals.uniforms.push_str(uniform_name);
+        if !dimensions.is_empty() {
+            let count = dimensions
+                .strip_prefix('[')
+                .and_then(|value| value.strip_suffix(']'))
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .filter(|count| *count > 0)
+                .ok_or_else(|| {
+                    ShaderCompileError::new(name, format!("invalid uniform array: {declaration}"))
+                })?;
+            globals.uniforms.push_str(&format!("[{count}]"));
+        }
         globals.uniforms.push_str(";\n");
     }
     Ok(globals)
@@ -1019,6 +1066,17 @@ technique technique0 { }
     }
 
     #[test]
+    fn normalization_ignores_register_bindings() {
+        let source = SEPIA.replace(
+            "float red;",
+            "float red : register(c0);\nfloat2 offsets [ 3 ] : register(c1);",
+        );
+        let (normalized, _) = normalize_artemis_hlsl("sepia", source.as_bytes()).unwrap();
+        assert!(normalized.contains("float red;"));
+        assert!(normalized.contains("float2 offsets[3];"));
+    }
+
+    #[test]
     fn comment_masking_preserves_byte_offsets_and_quoted_slashes() {
         let source =
             "/* 中文注释 */\nconst char* url = \"https://example.invalid\";\nvoid ps() { }";
@@ -1054,6 +1112,38 @@ technique technique0 { }
         assert!(shader.reflection.resources.iter().any(|resource| {
             resource.kind == ShaderResourceKind::Sampler && resource.binding == 5
         }));
+    }
+
+    #[cfg(feature = "runtime-shader")]
+    #[test]
+    fn uniform_arrays_use_the_reflected_element_stride() {
+        let source = SEPIA
+            .replace("float red;", "float red [ 2 ];")
+            .replace("gray * red", "gray * red[0] + red[1]");
+        let shader = ShaderCompiler::compile_hlsl("test-array", source.as_bytes()).unwrap();
+        let reflection = &shader.reflection;
+        let array = reflection
+            .uniforms
+            .iter()
+            .find(|value| value.name == "red")
+            .unwrap();
+        assert_eq!(array.element_count, 2);
+        assert!(array.element_stride > 4);
+        let values = BTreeMap::from([("red".into(), vec![0.25, 0.75])]);
+        let bytes = reflection.encode_uniforms(&ShaderRuntimeParameters {
+            transform: [0.0; 16],
+            uv: [0.0; 4],
+            clip: [0.0; 4],
+            wipe: [0.0; 4],
+            color: [0.0; 4],
+            color_flags: [0.0; 4],
+            frame: [0.0; 4],
+            effect_values: &values,
+        });
+        let first = array.offset as usize;
+        let second = first + array.element_stride as usize;
+        assert_eq!(&bytes[first..first + 4], &0.25f32.to_le_bytes());
+        assert_eq!(&bytes[second..second + 4], &0.75f32.to_le_bytes());
     }
 
     #[test]

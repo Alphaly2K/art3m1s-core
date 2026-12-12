@@ -700,6 +700,96 @@ pub(crate) unsafe extern "C" fn art3m1s_runtime_pixel_buffer_size(rt: *const Cor
     unsafe { &*rt }.pixel_buffer_size() as u32
 }
 
+/// Sets the offscreen raster output size; `0×0` follows the stage size. Returns 1 on
+/// success, otherwise 0 (for example while a native surface is attached).
+#[cfg(any(
+    feature = "gl-backend",
+    feature = "metal-backend",
+    feature = "vulkan-backend"
+))]
+pub(crate) unsafe extern "C" fn art3m1s_runtime_set_offscreen_resolution(
+    rt: *mut CoreRuntime,
+    width: u32,
+    height: u32,
+) -> c_int {
+    if rt.is_null() {
+        return 0;
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        (&mut *rt).set_offscreen_resolution(width, height)
+    })) {
+        Ok(Ok(())) => 1,
+        Ok(Err(error)) => {
+            core_warn!("offscreen resolution rejected: {error}");
+            0
+        }
+        Err(panic_info) => {
+            core_error!(
+                "offscreen resolution configuration panicked: {}",
+                panic_msg(&panic_info)
+            );
+            0
+        }
+    }
+}
+
+/// Writes the SceneColor raster size. Returns 1 on success, otherwise 0.
+#[cfg(any(
+    feature = "gl-backend",
+    feature = "metal-backend",
+    feature = "vulkan-backend"
+))]
+pub(crate) unsafe extern "C" fn art3m1s_runtime_raster_size(
+    rt: *const CoreRuntime,
+    width: *mut u32,
+    height: *mut u32,
+) -> c_int {
+    if rt.is_null() || width.is_null() || height.is_null() {
+        return 0;
+    }
+    let (raster_width, raster_height) = unsafe { &*rt }.raster_size();
+    unsafe {
+        width.write(raster_width);
+        height.write(raster_height);
+    }
+    1
+}
+
+/// Copies the last rendered SceneColor raster as RGBA8. Returns the number of bytes
+/// written, or 0 when the buffer is smaller than `width × height × 4` or readback fails.
+#[cfg(any(
+    feature = "gl-backend",
+    feature = "metal-backend",
+    feature = "vulkan-backend"
+))]
+pub(crate) unsafe extern "C" fn art3m1s_runtime_capture_raster(
+    rt: *mut CoreRuntime,
+    out_pixels: *mut u8,
+    out_capacity: u32,
+) -> u32 {
+    if rt.is_null() || out_pixels.is_null() {
+        return 0;
+    }
+    let rt = unsafe { &mut *rt };
+    let out_pixels = unsafe { std::slice::from_raw_parts_mut(out_pixels, out_capacity as usize) };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt.try_capture_raster_into(out_pixels)
+    })) {
+        Ok(Ok(written)) => u32::try_from(written).unwrap_or(0),
+        Ok(Err(error)) => {
+            core_warn!("raster capture failed: {error}");
+            0
+        }
+        Err(panic_info) => {
+            core_error!(
+                "art3m1s_runtime_capture_raster panicked: {}",
+                panic_msg(&panic_info)
+            );
+            0
+        }
+    }
+}
+
 #[cfg(any(
     feature = "gl-backend",
     feature = "metal-backend",

@@ -437,6 +437,47 @@ fn host_sprite_renderer_preserves_emote_mesh_material_and_stencil() {
 
 const INI: &str = "[WINDOWS]\nWIDTH=64\nHEIGHT=64\nBOOT=boot.ast\nCHARSET=UTF-8\n";
 
+#[test]
+fn debug_skip_advances_click_waits_until_the_script_stops_it() {
+    let boot = br#"[lua]
+function begin_skip(e) e:debugSkip{index=99999} end
+function end_skip() skip_ended = true end
+__engine:setEventHandler{onDebugSkipOut="end_skip"}
+[/lua]
+*top
+[calllua function=begin_skip]
+[@]
+[stop exskip]
+[@]
+[exit]
+"#;
+    let resources = HostResources::from_provider(Arc::new(Assets(HashMap::from([(
+        "boot.ast".into(),
+        boot.to_vec(),
+    )]))));
+    let mut runtime =
+        CoreRuntime::with_host_backend(64, 64, resources, Box::<LogicRenderer>::default()).unwrap();
+    runtime.load_project(INI, "WINDOWS").unwrap();
+
+    for _ in 0..8 {
+        runtime.advance_without_render(17);
+    }
+
+    assert!(
+        runtime
+            .interpreter
+            .lua()
+            .globals()
+            .get::<bool>("skip_ended")
+            .unwrap()
+    );
+    assert!(matches!(
+        runtime.wait_reason,
+        Some(asb_interpreter::event::WaitReason::Generic)
+    ));
+    assert!(!runtime.is_exit_requested());
+}
+
 fn runtime(name: &str, has_asset: bool) -> CoreRuntime {
     let boot = format!(
         r#"[lua]
