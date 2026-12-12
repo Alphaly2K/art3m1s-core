@@ -270,7 +270,7 @@ pub struct VulkanBackend {
     groups: Vec<PrivateTarget>,
     masks: Vec<PrivateTarget>,
     swapchain: Option<Swapchain>,
-    source: Option<Box<AssetSource>>,
+    source: Option<CachedAssetSource>,
     next_texture: u64,
     next_target: u64,
     revision: u64,
@@ -1559,7 +1559,7 @@ impl TextureProvider for VulkanBackend {
             return None;
         }
         if let Some(source) = &self.source {
-            let bytes = source(name)?;
+            let bytes = source.read(name)?;
             if let Some((width, height, pixels)) = decode_rgba(&bytes) {
                 return self.upload_rgba_render_only(name, width, height, &pixels);
             }
@@ -1749,7 +1749,7 @@ impl TextureProvider for VulkanBackend {
             return Some((texture.info.width, texture.info.height, pixels.clone()));
         }
         let source = self.source.as_ref()?;
-        decode_rgba(&source(n)?)
+        decode_rgba(&source.read(n)?)
     }
 }
 
@@ -2162,7 +2162,7 @@ impl GpuBackend for VulkanBackend {
         for id in ids {
             self.remove_texture(id);
         }
-        self.source = Some(s)
+        self.source = Some(CachedAssetSource::new(s))
     }
     fn cached_texture_info(&self, n: &str) -> Option<TextureInfo> {
         self.names

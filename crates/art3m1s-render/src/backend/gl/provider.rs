@@ -11,7 +11,7 @@
 
 use super::{ShaderProfile, platform, shader};
 use crate::backend::{
-    AssetSource, Extent2D, RenderTargetId, TextureData, TextureUpdate, Yuv420pPlanes,
+    CachedAssetSource, Extent2D, RenderTargetId, TextureData, TextureUpdate, Yuv420pPlanes,
 };
 use crate::draw::{TextureId, TextureInfo, TextureProvider};
 use glow::HasContext;
@@ -176,7 +176,7 @@ pub struct GlTextureProvider {
     /// CPU pixels retained only when hit-testing or explicit readback needs them.
     cpu_pixels: HashMap<TextureId, CpuTexturePixels>,
     /// 可选的素材字节源（资源名 → 原始字节）。无则一律用占位。
-    source: Option<Box<AssetSource>>,
+    source: Option<CachedAssetSource>,
     /// 缺失资源回退的占位外观与尺寸。
     placeholder: PlaceholderKind,
     placeholder_size: u32,
@@ -464,7 +464,7 @@ impl GlTextureProvider {
     where
         F: Fn(&str) -> Option<Vec<u8>> + 'static,
     {
-        self.source = Some(Box::new(source));
+        self.source = Some(CachedAssetSource::new(Box::new(source)));
         self
     }
 
@@ -1303,7 +1303,7 @@ impl TextureProvider for GlTextureProvider {
 
         // 1) 有字节源且能取到字节并解码成功 → 上传真实纹理。
         if let Some(source) = &self.source {
-            match source(name) {
+            match source.read(name) {
                 Some(bytes) => match decode_rgba(&bytes) {
                     Some((w, h, rgba)) => {
                         let entry = unsafe { self.try_create_texture(w, h, &rgba) }?;
@@ -1406,8 +1406,8 @@ impl TextureProvider for GlTextureProvider {
         }
 
         let combined = self.source.as_ref().and_then(|source| {
-            let file_bytes = source(file)?;
-            let mask_bytes = source(mask)?;
+            let file_bytes = source.read(file)?;
+            let mask_bytes = source.read(mask)?;
             let (fw, fh, mut fpx) = decode_rgba(&file_bytes)?;
             let (mw, mh, mpx) = decode_rgba(&mask_bytes)?;
             if (fw, fh) != (mw, mh) {
@@ -1442,7 +1442,7 @@ impl TextureProvider for GlTextureProvider {
             return Some(rgba);
         }
         if let Some(source) = &self.source
-            && let Some(decoded) = source(name).as_deref().and_then(decode_rgba)
+            && let Some(decoded) = source.read(name).as_deref().and_then(decode_rgba)
         {
             return Some(decoded);
         }
