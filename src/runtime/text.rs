@@ -79,6 +79,23 @@ fn build_backlog_snapshot(state: &crate::text::render::FontState) -> BacklogSnap
     snapshot
 }
 
+/// 存档里的消息层是否值得在读档时重放。
+///
+/// 没有任何字体信息的层（页首快照为空且页内没有 `font` 标签）是渲染器隐式
+/// 创建的兜底层：脚本还没 `chgmsg` 到命名层时的文本都落在这里，原始字体、
+/// 位置和尺寸都没有记录，按默认字体重放只会在错误的位置画出文字。修复前的
+/// 核心曾把启动脚本里被注释掉的内容当成剧情文本写进这个层，读旧存档时它会
+/// 重新出现，因此这类层不参与还原。有字体配置的命名层不受影响。
+fn restorable_message_layer(layer: &crate::save::MessageLayerTextSnapshot) -> bool {
+    if !layer.page_font.is_empty() {
+        return true;
+    }
+    layer
+        .tags
+        .iter()
+        .any(|tag| matches!(tag, crate::text::BacklogTag::Font(_)))
+}
+
 /// 把当前活动消息层登记为合成器默认消息层，并建立「消息层 ID → 场景图层 ID」映射，
 /// 使 [lyprop id="~xxx"] / id="~" 能解析到对应场景图层。
 ///
@@ -521,7 +538,11 @@ impl CoreRuntime {
             snapshot.layers.len(),
             snapshot.active_layer
         );
-        for layer in &snapshot.layers {
+        for layer in snapshot
+            .layers
+            .iter()
+            .filter(|layer| restorable_message_layer(layer))
+        {
             if let Some(face) = layer.page_font.get("face").filter(|face| !face.is_empty()) {
                 self.load_script_font(face);
             }
@@ -843,6 +864,39 @@ mod tests {
     }
 
     // ── 任务 #3：lyprop `~` 消息层绑定 ──
+
+    #[test]
+    fn only_layers_with_font_configuration_are_restored() {
+        use crate::save::MessageLayerTextSnapshot;
+        use crate::text::BacklogTag;
+
+        // 修复前核心写进兜底层的启动脚本残片：没有字体快照，也没有 font 标签。
+        let junk = MessageLayerTextSnapshot {
+            id: "adv01".into(),
+            page_font: HashMap::new(),
+            tags: vec![BacklogTag::Text("/*".into())],
+        };
+        assert!(!super::restorable_message_layer(&junk));
+
+        // 命名消息层带页首字体快照 → 正常还原。
+        let named = MessageLayerTextSnapshot {
+            id: "1.80.mw.adv_adv".into(),
+            page_font: HashMap::from([("size".to_string(), "44".to_string())]),
+            tags: vec![BacklogTag::Text("本文".into())],
+        };
+        assert!(super::restorable_message_layer(&named));
+
+        // 页首快照为空但页内有 font 标签 → 也是脚本显式配置过的层。
+        let styled = MessageLayerTextSnapshot {
+            id: "basefont.font01".into(),
+            page_font: HashMap::new(),
+            tags: vec![
+                BacklogTag::Font(HashMap::from([("size".to_string(), "12".to_string())])),
+                BacklogTag::Text("　".into()),
+            ],
+        };
+        assert!(super::restorable_message_layer(&styled));
+    }
 
     #[test]
     fn message_layer_binding_registers_active_layer_and_resolves_tilde() {
