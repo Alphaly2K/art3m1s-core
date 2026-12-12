@@ -827,7 +827,7 @@ UI 事件是 `kind` 字符串 + JSON 对象；字段名区分大小写。兼容�
 | kind | payload 字段 | Host 行为/回应 |
 |---|---|---|
 | `caption` | `data` 字符串 | 更新标题/元数据 |
-| `mouse` | `left,top,hide,autohide` 可空 | 位置为舞台坐标；null 保持原设置；Host 管理系统/软件光标 |
+| `mouse` | `left,top,hide,autohide` 可空 | 位置为舞台坐标；null 保持原设置；`hide=0` 显式可见，非零 `hide` 只开启空闲自动消隐（缺省 1 秒）；Host 管理系统/软件光标 |
 | `openbrowser` | `url` | 按权限打开 URL |
 | `statusbar` | `visible` | 状态栏显隐 |
 | `vibrate` | `time` | 振动时间（毫秒） |
