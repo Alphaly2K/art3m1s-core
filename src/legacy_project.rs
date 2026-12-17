@@ -85,22 +85,13 @@ impl Project {
 
         if let Some(resources) = resources.cloned() {
             interpreter.set_file_loader(Box::new(move |name| {
-                resources.read_file(name).map_err(|m| {
-                    asb_interpreter::Error::IoError(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        m,
-                    ))
-                })
+                resources
+                    .read_file(name)
+                    .map_err(crate::host_files::interpreter_file_error)
             }));
         } else if crate::host_files::default_resources().is_mounted() {
             interpreter.set_file_loader(Box::new(move |name| {
-                let bytes = crate::ffi::request_file(name).map_err(|m| {
-                    asb_interpreter::Error::IoError(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        m,
-                    ))
-                })?;
-                Ok(bytes)
+                crate::ffi::request_file(name).map_err(crate::host_files::interpreter_file_error)
             }));
         } else {
             interpreter.set_file_loader(Box::new(move |name| {

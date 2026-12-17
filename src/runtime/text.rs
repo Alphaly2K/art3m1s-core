@@ -79,6 +79,23 @@ fn build_backlog_snapshot(state: &crate::text::render::FontState) -> BacklogSnap
     snapshot
 }
 
+/// 存档里的消息层是否值得在读档时重放。
+///
+/// 没有任何字体信息的层（页首快照为空且页内没有 `font` 标签）是渲染器隐式
+/// 创建的兜底层：脚本还没 `chgmsg` 到命名层时的文本都落在这里，原始字体、
+/// 位置和尺寸都没有记录，按默认字体重放只会在错误的位置画出文字。修复前的
+/// 核心曾把启动脚本里被注释掉的内容当成剧情文本写进这个层，读旧存档时它会
+/// 重新出现，因此这类层不参与还原。有字体配置的命名层不受影响。
+fn restorable_message_layer(layer: &crate::save::MessageLayerTextSnapshot) -> bool {
+    if !layer.page_font.is_empty() {
+        return true;
+    }
+    layer
+        .tags
+        .iter()
+        .any(|tag| matches!(tag, crate::text::BacklogTag::Font(_)))
+}
+
 /// 把当前活动消息层登记为合成器默认消息层，并建立「消息层 ID → 场景图层 ID」映射，
 /// 使 [lyprop id="~xxx"] / id="~" 能解析到对应场景图层。
 ///
@@ -521,7 +538,11 @@ impl CoreRuntime {
             snapshot.layers.len(),
             snapshot.active_layer
         );
-        for layer in &snapshot.layers {
+        for layer in snapshot
+            .layers
+            .iter()
+            .filter(|layer| restorable_message_layer(layer))
+        {
             if let Some(face) = layer.page_font.get("face").filter(|face| !face.is_empty()) {
                 self.load_script_font(face);
             }
@@ -766,36 +787,27 @@ mod tests {
     fn snapshot_accessors_follow_pseudo_array_conventions() {
         let mut snap = BacklogSnapshot::default();
         snap.pages.push((
-            vec!["[print data=\"页0\"]".to_string()],
-            vec![
-                "[font size=\"40\"]".to_string(),
-                "[print data=\"页0\"]".to_string(),
-            ],
+            vec!["print,data,页0".to_string()],
+            vec!["font,size,40".to_string(), "print,data,页0".to_string()],
         ));
         snap.message_layers.insert(
             "adv01".to_string(),
             (
-                vec!["[print data=\"当前\"]".to_string()],
-                vec![
-                    "[font size=\"40\"]".to_string(),
-                    "[print data=\"当前\"]".to_string(),
-                ],
+                vec!["print,data,当前".to_string()],
+                vec!["font,size,40".to_string(), "print,data,当前".to_string()],
             ),
         );
 
         // get_backlog_size
         assert_eq!(snap.backlog_size(), 1);
         // get_backlog_tags：allfont=0/1 两套、越界 None
-        assert_eq!(
-            snap.backlog_tags(0, false).unwrap(),
-            vec!["[print data=\"页0\"]"]
-        );
+        assert_eq!(snap.backlog_tags(0, false).unwrap(), vec!["print,data,页0"]);
         assert_eq!(snap.backlog_tags(0, true).unwrap().len(), 2);
         assert!(snap.backlog_tags(1, false).is_none());
         // get_message_tags：按 id 查、不存在 None
         assert_eq!(
             snap.message_tags("adv01", false).unwrap(),
-            vec!["[print data=\"当前\"]"]
+            vec!["print,data,当前"]
         );
         assert_eq!(snap.message_tags("adv01", true).unwrap().len(), 2);
         assert!(snap.message_tags("missing", false).is_none());
@@ -819,17 +831,17 @@ mod tests {
         assert_eq!(snap.backlog_size(), 2);
         assert_eq!(
             snap.backlog_tags(0, false).unwrap(),
-            vec!["[print data=\"第一页\"]"]
+            vec!["print,data,第一页"]
         );
         assert_eq!(
             snap.backlog_tags(1, false).unwrap(),
-            vec!["[print data=\"第二页\"]"]
+            vec!["print,data,第二页"]
         );
         // 默认消息层当前文本再现标签
         let msg = snap
             .message_tags(crate::text::glyph::DEFAULT_MESSAGE_LAYER, false)
             .unwrap();
-        assert_eq!(msg, vec!["[print data=\"当前行\"]"]);
+        assert_eq!(msg, vec!["print,data,当前行"]);
     }
 
     #[test]
@@ -842,16 +854,49 @@ mod tests {
         let with_font = snap
             .message_tags(crate::text::glyph::DEFAULT_MESSAGE_LAYER, true)
             .unwrap();
-        // allfont=1 时以页首字体的 [font …] 开头
-        assert_eq!(with_font[0], "[font size=\"40\"]");
+        // allfont=1 时以页首字体的 font 令牌串开头
+        assert_eq!(with_font[0], "font,size,40");
         // allfont=0 时不含字体标签
         let no_font = snap
             .message_tags(crate::text::glyph::DEFAULT_MESSAGE_LAYER, false)
             .unwrap();
-        assert_eq!(no_font, vec!["[print data=\"あ\"]"]);
+        assert_eq!(no_font, vec!["print,data,あ"]);
     }
 
     // ── 任务 #3：lyprop `~` 消息层绑定 ──
+
+    #[test]
+    fn only_layers_with_font_configuration_are_restored() {
+        use crate::save::MessageLayerTextSnapshot;
+        use crate::text::BacklogTag;
+
+        // 修复前核心写进兜底层的启动脚本残片：没有字体快照，也没有 font 标签。
+        let junk = MessageLayerTextSnapshot {
+            id: "adv01".into(),
+            page_font: HashMap::new(),
+            tags: vec![BacklogTag::Text("/*".into())],
+        };
+        assert!(!super::restorable_message_layer(&junk));
+
+        // 命名消息层带页首字体快照 → 正常还原。
+        let named = MessageLayerTextSnapshot {
+            id: "1.80.mw.adv_adv".into(),
+            page_font: HashMap::from([("size".to_string(), "44".to_string())]),
+            tags: vec![BacklogTag::Text("本文".into())],
+        };
+        assert!(super::restorable_message_layer(&named));
+
+        // 页首快照为空但页内有 font 标签 → 也是脚本显式配置过的层。
+        let styled = MessageLayerTextSnapshot {
+            id: "basefont.font01".into(),
+            page_font: HashMap::new(),
+            tags: vec![
+                BacklogTag::Font(HashMap::from([("size".to_string(), "12".to_string())])),
+                BacklogTag::Text("　".into()),
+            ],
+        };
+        assert!(super::restorable_message_layer(&styled));
+    }
 
     #[test]
     fn message_layer_binding_registers_active_layer_and_resolves_tilde() {

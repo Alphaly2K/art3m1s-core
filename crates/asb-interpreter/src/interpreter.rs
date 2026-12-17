@@ -1136,7 +1136,9 @@ impl Interpreter {
     /// 这是推荐的方式，能够自动处理 .iet/.ast（文本）和 .asb（二进制）文件。
     ///
     /// 同一个加载器会被共享到 [`EngineContext`]，使 Lua 中的 `e:include` 能读取
-    /// 并执行项目内的 `.lua`/数据文件。
+    /// 并执行项目内的 `.lua`/数据文件。加载器用
+    /// [`Error::is_not_found`](crate::Error::is_not_found) 表达目标不存在，
+    /// `e:include` 据此静默跳过。
     pub fn set_file_loader(&mut self, loader: crate::event::ScriptFileLoader) {
         // ScriptFileLoader 是 Box；转成 Arc 以便与 engine_ctx 共享同一闭包。
         let shared: crate::lua_engine::FileReader = Arc::from(loader);

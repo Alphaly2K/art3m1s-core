@@ -50,6 +50,14 @@ pub enum Error {
     Aborted,
 }
 
+impl Error {
+    /// 目标文件不存在。loader 以 [`Error::IoError`] 加 `ErrorKind::NotFound`
+    /// 表达缺失，供 `e:include` 等位置把“目标不存在”与真正的读取失败区分开。
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Error::IoError(error) if error.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
 impl From<asb_decrypt::DecodeError> for Error {
     fn from(e: asb_decrypt::DecodeError) -> Self {
         Error::DecodeError(e.to_string())

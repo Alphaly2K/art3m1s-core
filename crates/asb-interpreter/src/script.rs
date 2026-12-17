@@ -67,6 +67,8 @@ impl Script {
     /// [`preprocess::install_tag_ini`]），再解析。预处理是「一行进一行出」，
     /// 指令行号不受影响。
     pub fn parse(name: &str, content: &str) -> Result<Self> {
+        let content = strip_block_comments(content);
+        let content = content.as_ref();
         // 快路径：预处理指令都以 "[&" 开头，全文没有就跳过整条管线
         if !content.contains("[&") {
             return Self::parse_preprocessed(name, content);
@@ -77,6 +79,8 @@ impl Script {
 
     /// 从文本解析脚本，显式指定 tag.ini（绕开全局注册表；测试/宿主定制用）
     pub fn parse_with_tag_ini(name: &str, content: &str, tag_ini: Option<&TagIni>) -> Result<Self> {
+        let content = strip_block_comments(content);
+        let content = content.as_ref();
         if !content.contains("[&") {
             return Self::parse_preprocessed(name, content);
         }
@@ -86,6 +90,7 @@ impl Script {
 
     /// 解析已完成预处理的脚本文本
     fn parse_preprocessed(name: &str, content: &str) -> Result<Self> {
+        let content = strip_block_comments(content);
         let mut labels = HashMap::new();
         let mut instructions = Vec::new();
 
@@ -497,6 +502,56 @@ fn parse_params(params_str: &str, line: usize) -> Result<HashMap<String, String>
     Ok(params)
 }
 
+/// 去掉 Artemis 脚本的 `/* … */` 块注释，保留换行以维持行号。
+///
+/// 注释块外的内容原样输出；整块注释变成空行，解析器随即跳过。`[lua]` 块内
+/// 是真正的 Lua 源码，可能与注释语法无关（例如字符串里出现 `/*`），因此
+/// 这些区域不做剥离。`//` 行注释交给解析器自己处理，这里不碰。
+fn strip_block_comments(content: &str) -> std::borrow::Cow<'_, str> {
+    if !content.contains("/*") {
+        return std::borrow::Cow::Borrowed(content);
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut in_comment = false;
+    let mut in_lua = false;
+    for (index, line) in content.lines().enumerate() {
+        if index != 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if in_lua {
+            out.push_str(line);
+            if trimmed.trim_end() == "[/lua]" {
+                in_lua = false;
+            }
+            continue;
+        }
+        if in_comment {
+            // 注释块结束标记之后的同行内容照常参与解析
+            if let Some((_, rest)) = line.split_once("*/") {
+                in_comment = false;
+                out.push_str(rest);
+            }
+            continue;
+        }
+        if trimmed.trim_end() == "[lua]" {
+            in_lua = true;
+            out.push_str(line);
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if let Some((_, rest)) = trimmed.split_once("*/") {
+                out.push_str(rest);
+            } else {
+                in_comment = true;
+            }
+            continue;
+        }
+        out.push_str(line);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +570,65 @@ mod tests {
         assert_eq!(script.labels.get("main"), Some(&0));
         assert_eq!(script.labels.get("next"), Some(&2));
         assert_eq!(script.instructions.len(), 3);
+    }
+
+    #[test]
+    fn block_comments_are_skipped_without_shifting_lines() {
+        // Artemis 允许 `/* … */` 块注释；注释里的标签和文本都不能生效。
+        let content = r#"*top
+// 行注释
+/*
+[var name="t.commented" data="1"]
+*commented_label
+[/if]
+*/
+[var name="t.kept" data="1"]
+"#;
+        let script = Script::parse("first.iet", content).unwrap();
+        assert_eq!(script.instructions.len(), 1);
+        let instruction = &script.instructions[0];
+        assert_eq!(instruction.tag, "var");
+        assert_eq!(instruction.get("name"), Some("t.kept"));
+        // 行号仍指向原始文件的第 8 行
+        assert_eq!(instruction.line, 8);
+        assert!(script.get_label_line("commented_label").is_none());
+        assert!(
+            script
+                .instructions
+                .iter()
+                .all(|i| i.tag != "__text" || i.get("text") != Some("/*")),
+            "块注释的开头不能被当作剧情文本"
+        );
+    }
+
+    #[test]
+    fn block_comment_stays_inert_inside_lua_blocks() {
+        let content = r#"*top
+[lua]
+function tags.probe(e, p)
+  local t = "/* not a comment */"
+  e:tag{"var", name="t.lua_text", data=(t)}
+end
+[/lua]
+[calllua function="tags.probe"]
+"#;
+        let script = Script::parse("lua.iet", content).unwrap();
+        let lua = script
+            .instructions
+            .iter()
+            .find(|i| i.tag == "__lua_block")
+            .expect("Lua 块必须完整保留");
+        let code = lua.get("code").unwrap();
+        assert!(code.contains("\"/* not a comment */\""));
+    }
+
+    #[test]
+    fn block_comment_closing_mid_line_keeps_the_rest() {
+        let content = "*top\n/* note */ [var name=\"t.after\" data=\"1\"]\n";
+        let script = Script::parse("inline.iet", content).unwrap();
+        assert_eq!(script.instructions.len(), 1);
+        assert_eq!(script.instructions[0].tag, "var");
+        assert_eq!(script.instructions[0].get("name"), Some("t.after"));
     }
 
     #[test]

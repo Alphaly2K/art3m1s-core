@@ -90,15 +90,20 @@ pub(super) struct RuntimeControlState {
     pub(super) host_hooks_installed: bool,
 }
 
+/// 滚轮键 ID（docs/spec/key_assign.md）：136=滚轮上、137=滚轮下。
+/// 滚轮没有"按住"状态，宿主每送来一格就同时给出按下与抬起边沿。
+pub(super) const KEY_WHEEL_UP: u32 = 136;
+pub(super) const KEY_WHEEL_DOWN: u32 = 137;
+
 /// keyconfig 的默认按键分配（docs/spec/key_assign.md，Windows 缺省）：
 /// 鼠标左键/Enter/滚轮下=前进、Space=隐藏、↑/滚轮上=日志、A=自动、
 /// Shift=跳过切换、Ctrl=临时跳过。
 fn default_keymap() -> HashMap<i32, Vec<u32>> {
     HashMap::from([
-        (ROLE_ADVANCE, vec![1, 13, 137]),
+        (ROLE_ADVANCE, vec![1, 13, KEY_WHEEL_DOWN]),
         (ROLE_HIDE_IN, vec![32]),
         (ROLE_HIDE_OUT, vec![32]),
-        (ROLE_BACKLOG_IN, vec![38, 136]),
+        (ROLE_BACKLOG_IN, vec![38, KEY_WHEEL_UP]),
         (ROLE_AUTOMODE_IN, vec![65]),
         (ROLE_SKIP_IN, vec![16]),
         (ROLE_SKIP_OUT, vec![16]),

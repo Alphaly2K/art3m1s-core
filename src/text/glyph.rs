@@ -2574,11 +2574,11 @@ mod tests {
 
         assert_eq!(
             r.font_state().get_backlog_tags(0, false).unwrap(),
-            vec!["[print data=\"第二页\"]"]
+            vec!["print,data,第二页"]
         );
         assert_eq!(
             r.font_state().get_backlog_tags(1, false).unwrap(),
-            vec!["[print data=\"第四页\"]"]
+            vec!["print,data,第四页"]
         );
         assert!(r.font_state().get_backlog_tags(2, false).is_none());
     }
@@ -2603,19 +2603,25 @@ mod tests {
         assert_eq!(
             tags,
             vec![
-                "[print data=\"あい\"]",
-                "[rt]",
-                "[font color=\"FF0000\"]",
-                "[print data=\"うえ\"]",
+                "print,data,あい",
+                "rt",
+                "font,color,FF0000",
+                "print,data,うえ",
             ]
         );
-        // allfont=1：附页首字体快照（fontdefault 设置的 size=40）
+        // allfont=1：附字体令牌串（fontdefault 的 size=40，加上本页已应用的 color）
         let with_font = r
             .font_state()
             .get_message_tags(super::DEFAULT_MESSAGE_LAYER, true)
             .unwrap();
-        assert_eq!(with_font[0], "[font size=\"40\"]");
+        assert_eq!(with_font[0], "font,color,FF0000,size,40");
         assert!(r.font_state().get_message_tags("nope", false).is_none());
+        // `e:var` 对未定义变量返回 "0"：未设置 s.current_message_layer 的脚本
+        // 仍应查到当前消息层，而不是拿到空数组。
+        assert_eq!(
+            r.font_state().get_message_tags("0", false).unwrap(),
+            tags
+        );
 
         // 换页后本页再现标签清空
         r.push_page_break(None);

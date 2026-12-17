@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::magic_path;
+use super::control::{KEY_WHEEL_DOWN, KEY_WHEEL_UP};
 use crate::host_files::HostResources;
 
 pub(super) type LayerInfoTable =
@@ -36,6 +37,22 @@ pub(super) use crate::host::input::{
 
 /// isPush 的按键重复阈值：按下 0.5s 后转为持续 true（docs/lua/engine/isPush.txt）。
 const PUSH_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// 脚本 `[mouse]` 造成的位置回投要在多久之内才认作回投。
+///
+/// 宿主把游标放到指定点后，系统事件回到宿主、再经输入管线抵核心，实测为
+/// 一帧到数帧。窗口放宽到 1 秒仍远小于玩家真正的二次移动间隔，且只用于
+/// 忽略与脚本刚设过的点重合的事件。
+const WARP_ECHO_WINDOW: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// 回投落点的舍入容差（舞台像素）。
+///
+/// 宿主以物理像素定位，回到核心要乘缩放比再按 1600×900 映射；实测同一位置
+/// 的最大偏差为 1 像素。容差取 3 仍远小于任何可点区域，不会掩盖真实移动。
+const WARP_ECHO_TOLERANCE: i32 = 3;
+
+/// 记住多少个脚本设过的位置；追尾动画一次十步，留足几轮余量。
+const MAX_REMEMBERED_WARPS: usize = 64;
 
 /// 本帧冻结后的有效输入。overrideKey 在 onEnterFrame 里改写 raw bits，
 /// 指针 / setonpush / keyconfig 只读这份视图，不再各自解释 clicked、
@@ -122,6 +139,14 @@ pub(super) struct InputSnapshot {
     pub touch_control: TouchControl,
     /// 本帧检测到的 flick 位移向量（up 时按阈值判定后置入），供脚本查询/清帧。
     pub flick_edge: Option<(i32, i32)>,
+    /// 高精度滚轮的小数行数余额；凑满一格才产生一次按键边沿。
+    pub wheel_accum: f64,
+    /// 脚本用 `[mouse] left=/top=` 设过的位置（含时刻）。
+    ///
+    /// 原版引擎里这次移动是引擎内部状态变更，不会反过来当作“用户移动”产生
+    /// 输入事件；宿主却会在随后的指针事件里把同一位置报回来。若不识别这种
+    /// 回投，快照会被旧位置覆盖，脚本下一步读到的还是旧点。
+    pub script_warps: std::collections::VecDeque<(i32, i32, std::time::Instant)>,
 }
 
 impl InputSnapshot {
@@ -135,6 +160,8 @@ impl InputSnapshot {
         self.keys_pressed_at.clear();
         self.touches.clear();
         self.touch_control = TouchControl::default();
+        self.wheel_accum = 0.0;
+        self.script_warps.clear();
         self.clear_edges();
     }
 
@@ -207,6 +234,87 @@ impl InputSnapshot {
             // 未知阶段：忽略（协议只定义 0/1/2）。
             _ => {}
         }
+    }
+
+    /// 脚本 `[mouse] left=/top=` 移动指针时同步快照位置。
+    ///
+    /// 原版引擎把 `[mouse]` 当成立即生效的游标移动，脚本随后调
+    /// `e:getMousePoint()` 读到的就是新位置。单轴缺省时保留另一轴，与宿主的
+    /// 单轴移动语义一致。设过的点会被记下，供 [`host_pointer`](Self::host_pointer)
+    /// 识别宿主的回投。
+    pub fn set_mouse_point(&mut self, x: Option<i32>, y: Option<i32>) {
+        let before = (self.mouse_x, self.mouse_y);
+        if let Some(x) = x {
+            self.mouse_x = x;
+        }
+        if let Some(y) = y {
+            self.mouse_y = y;
+        }
+        if x.is_some() || y.is_some() {
+            // 既记新位置，也记被它取代的位置：宿主可能把两者中的任何一个回投
+            // 成指针事件（先到的是 warp 之前的旧点，之后才轮到 warp 本身）。
+            self.remember_script_warp(before);
+            self.remember_script_warp((self.mouse_x, self.mouse_y));
+        }
+    }
+
+    fn remember_script_warp(&mut self, point: (i32, i32)) {
+        if self
+            .script_warps
+            .back()
+            .is_some_and(|(x, y, _)| (*x, *y) == point)
+        {
+            return;
+        }
+        self.script_warps
+            .push_back((point.0, point.1, std::time::Instant::now()));
+        while self.script_warps.len() > MAX_REMEMBERED_WARPS {
+            self.script_warps.pop_front();
+        }
+    }
+
+    /// 宿主报告的指针位置。
+    ///
+    /// 若它落在脚本刚刚设过的某一点上（含极小的取整误差），这次移动就是宿主
+    /// 把游戏自己的 warp 回投成指针事件，不能当成新输入：采纳它会让快照退回
+    /// 到上一次的位置，脚本的逐帧追尾动画因此重复同一步、停在目标之外。
+    pub fn host_pointer(&mut self, x: i32, y: i32) {
+        let now = std::time::Instant::now();
+        self.script_warps.retain(|(_, _, at)| {
+            now.duration_since(*at) <= WARP_ECHO_WINDOW
+        });
+        let echoed = self.script_warps.iter().any(|(wx, wy, _)| {
+            (wx - x).abs() <= WARP_ECHO_TOLERANCE && (wy - y).abs() <= WARP_ECHO_TOLERANCE
+        });
+        if echoed {
+            return;
+        }
+        self.mouse_x = x;
+        self.mouse_y = y;
+    }
+
+    /// 宿主投喂一次滚轮事件。`delta_y` 以行（detent）为单位，正值=向上。
+    ///
+    /// Artemis 把滚轮当作两个离散按键（136=上、137=下），没有"按住"状态。
+    /// 高精度滚轮会送来小数行数，这里按整数格累积，每凑满一格就在本帧给出
+    /// 按下与抬起两个边沿，让 keyconfig role 与 `UserInput` 各触发一次。
+    pub fn feed_wheel(&mut self, delta_y: f64) {
+        if !delta_y.is_finite() {
+            return;
+        }
+        self.wheel_accum += delta_y;
+        let notches = self.wheel_accum.trunc();
+        self.wheel_accum -= notches;
+        if notches == 0.0 {
+            return;
+        }
+        let key = if notches > 0.0 {
+            KEY_WHEEL_UP
+        } else {
+            KEY_WHEEL_DOWN
+        };
+        self.keys_down_edge.insert(key);
+        self.keys_up_edge.insert(key);
     }
 
     /// getTouchCount：当前活跃触摸点数量（不含本帧已松开待清除的？—— up 点在
@@ -419,6 +527,10 @@ impl EngineCallbacks for FfiCallbacks {
     fn get_mouse_point(&self) -> (i32, i32) {
         let s = self.input.lock().unwrap();
         (s.mouse_x, s.mouse_y)
+    }
+
+    fn set_mouse_point(&self, x: Option<i32>, y: Option<i32>) {
+        self.input.lock().unwrap().set_mouse_point(x, y);
     }
 
     fn get_touch_count(&self) -> u32 {
@@ -822,6 +934,128 @@ mod tests {
         assert!(input.keys_pressed_at.is_empty());
         assert!(input.touches.is_empty());
         assert!(input.touch_control.touch_hold_enabled);
+    }
+
+    #[test]
+    fn cursor_follow_reads_back_the_point_it_just_requested() {
+        // 脚本的追尾动画先算出每步位移，再重复 10 次
+        //   fx = (target - m.x) / 10; tag{"mouse", left=getMousePoint().x + fx}
+        // 每步都从"当前"点上加，所以原版引擎里十步正好走到目标。若宿主异步
+        // 回投、快照读不到刚请求的位置，每步都从同一起点加，指针只走完十分
+        // 之一就停住——这正是弹窗里光标停错地方的现象。
+        let mut input = InputSnapshot::default();
+        let step = (400 / 10, 300 / 10);
+        for step_index in 1..=10 {
+            input.set_mouse_point(
+                Some(input.mouse_x + step.0),
+                Some(input.mouse_y + step.1),
+            );
+            if step_index == 1 {
+                assert_eq!((input.mouse_x, input.mouse_y), (40, 30));
+            }
+        }
+        assert_eq!((input.mouse_x, input.mouse_y), (400, 300));
+    }
+
+    #[test]
+    fn cursor_follow_without_position_feedback_stops_short() {
+        // 对照组：快照位置不更新时，十步都基于同一起点，只走一步的距离。
+        let mut input = InputSnapshot::default();
+        let step = ((400 - input.mouse_x) / 10, (300 - input.mouse_y) / 10);
+        for _ in 0..10 {
+            input.mouse_x = step.0;
+            input.mouse_y = step.1;
+        }
+        assert_eq!((input.mouse_x, input.mouse_y), (40, 30));
+    }
+
+    #[test]
+    fn single_axis_cursor_requests_keep_the_other_axis() {
+        let mut input = InputSnapshot::default();
+        input.set_mouse_point(Some(640), Some(360));
+        input.set_mouse_point(Some(100), None);
+        assert_eq!((input.mouse_x, input.mouse_y), (100, 360));
+        input.set_mouse_point(None, Some(50));
+        assert_eq!((input.mouse_x, input.mouse_y), (100, 50));
+        // 两个轴都缺省时不改任何值（`[mouse] hide=` 这类请求）。
+        input.set_mouse_point(None, None);
+        assert_eq!((input.mouse_x, input.mouse_y), (100, 50));
+    }
+
+    #[test]
+    fn host_echo_of_a_script_warp_does_not_move_the_snapshot_back() {
+        let mut input = InputSnapshot::default();
+        input.set_mouse_point(Some(531), Some(447));
+        // 回投会带上物理↔舞台的取整误差。
+        input.host_pointer(530, 446);
+        assert_eq!((input.mouse_x, input.mouse_y), (531, 447));
+        // 真实移动（不在脚本设过的点上）照常生效。
+        input.host_pointer(700, 600);
+        assert_eq!((input.mouse_x, input.mouse_y), (700, 600));
+    }
+
+    #[test]
+    fn cursor_follow_survives_late_echoes_of_earlier_steps() {
+        // adv.lua 的追尾：fx 只算一次，之后每步读当前点再加 fx。宿主会把前几步
+        // 依次回投；若采纳这些回投，快照退回上一位置，后面几步就重复同一点，
+        // 十步之后只走完一部分距离。这里逐步模拟：设点 → 回投上一步 → 再设点。
+        let mut input = InputSnapshot::default();
+        let step = (20, 20);
+        let mut previous = (0, 0);
+        for _ in 0..10 {
+            let next = (input.mouse_x + step.0, input.mouse_y + step.1);
+            input.set_mouse_point(Some(next.0), Some(next.1));
+            // 回投的是上一个位置（含 1 像素取整误差）。
+            input.host_pointer(previous.0 + 1, previous.1 + 1);
+            previous = next;
+        }
+        assert_eq!(
+            (input.mouse_x, input.mouse_y),
+            (200, 200),
+            "ten steps must accumulate instead of repeating the first one"
+        );
+    }
+
+    #[test]
+    fn wheel_accumulates_fractional_rows_into_key_edges() {
+        let mut input = InputSnapshot::default();
+
+        // 高精度滚轮：0.4 + 0.4 不足一格，仍不产生边沿。
+        input.feed_wheel(0.4);
+        input.feed_wheel(0.4);
+        assert!(input.keys_down_edge.is_empty());
+        assert!((input.wheel_accum - 0.8).abs() < 1e-9);
+
+        // 再 0.4 凑满一格：滚轮上 = 136，同一帧给出按下与抬起。
+        input.feed_wheel(0.4);
+        assert!(input.keys_down_edge.contains(&136));
+        assert!(input.keys_up_edge.contains(&136));
+        assert!(!input.keys_down.contains(&136));
+        assert!((input.wheel_accum - 0.2).abs() < 1e-9);
+
+        // 反向一格：滚轮下 = 137，余额继续往下累计。
+        input.clear_edges();
+        input.feed_wheel(-1.5);
+        assert!(input.keys_down_edge.contains(&137));
+        assert!(input.keys_up_edge.contains(&137));
+        assert!((input.wheel_accum + 0.3).abs() < 1e-9);
+
+        // 非有限增量直接丢弃，不污染余额。
+        input.clear_edges();
+        input.feed_wheel(f64::NAN);
+        assert!(input.keys_down_edge.is_empty());
+        assert!((input.wheel_accum + 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reset_all_drops_pending_wheel_remainder() {
+        let mut input = InputSnapshot::default();
+        input.feed_wheel(0.5);
+        assert!(input.wheel_accum > 0.0);
+        input.reset_all();
+        assert_eq!(input.wheel_accum, 0.0);
+        assert!(input.keys_down_edge.is_empty());
+        assert!(input.keys_up_edge.is_empty());
     }
 
     #[test]

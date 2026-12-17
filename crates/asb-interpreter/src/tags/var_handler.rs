@@ -1164,14 +1164,14 @@ mod tests {
                 (page < 3).then(|| {
                     let mut tags = Vec::new();
                     if allfont {
-                        tags.push("[font size=\"40\"]".to_string());
+                        tags.push("font,size,40".to_string());
                     }
-                    tags.push(format!("[print data=\"page{page}\"]"));
+                    tags.push(format!("print,data,page{page}"));
                     tags
                 })
             }),
             message_tags: Box::new(|id, _| {
-                (id == "adv01").then(|| vec!["[print data=\"cur\"]".to_string()])
+                (id == "adv01").then(|| vec!["print,data,cur".to_string()])
             }),
             message_layer_metrics: Box::new(|| (320.0, 48.0, 120.0)),
         };
@@ -1199,11 +1199,11 @@ mod tests {
         assert_eq!(tags.get("t.bl.size").and_then(Value::as_int), Some(2));
         assert_eq!(
             tags.get("t.bl.0").map(Value::as_string).as_deref(),
-            Some("[font size=\"40\"]")
+            Some("font,size,40")
         );
         assert_eq!(
             tags.get("t.bl.1").map(Value::as_string).as_deref(),
-            Some("[print data=\"page1\"]")
+            Some("print,data,page1")
         );
 
         // 越界页 → None → size=0。
@@ -1222,7 +1222,7 @@ mod tests {
         assert_eq!(msg.get("t.m.size").and_then(Value::as_int), Some(1));
         assert_eq!(
             msg.get("t.m.0").map(Value::as_string).as_deref(),
-            Some("[print data=\"cur\"]")
+            Some("print,data,cur")
         );
 
         // 文本度量：钩子返回 (320,48,120) → width/height/line_width 分别落值。

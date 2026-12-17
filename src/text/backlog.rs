@@ -17,52 +17,51 @@ use std::collections::{HashMap, VecDeque};
 /// 历史页数上限的缺省值。超过后丢弃最旧的页。
 pub const DEFAULT_BACKLOG_MAX_PAGES: usize = 100;
 
-/// 转义标签参数值：反斜杠与双引号需要转义，才能安全放进 `key="value"`。
-fn escape_attr(v: &str) -> String {
-    v.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// 把 raw 参数表序列化为 `[name k="v" …]` 形式的标签字符串。
-/// 键按字典序排序，保证输出确定（可测试、可比对存档）。
-fn tag_with_params(name: &str, params: &HashMap<String, String>) -> String {
+/// 把 raw 参数表序列化为 Artemis 的标签令牌串 `name,key,value,…`。
+///
+/// 脚本侧用 `explode(",", …)` 拆开再两两取值（例如把 `font,size,20` 读成
+/// `size=20`），所以这里不加引号也不做转义。键按字典序排序，保证输出确定
+/// （可测试、可比对存档）。
+fn tag_tokens(name: &str, params: &HashMap<String, String>) -> String {
     let mut keys: Vec<&String> = params.keys().collect();
     keys.sort();
-    let mut s = format!("[{name}");
+    let mut s = String::from(name);
     for k in keys {
-        s.push_str(&format!(" {k}=\"{}\"", escape_attr(&params[k])));
+        s.push(',');
+        s.push_str(k);
+        s.push(',');
+        s.push_str(&params[k]);
     }
-    s.push(']');
     s
 }
 
 /// 历史页里记录的单条「再现标签」。
 ///
-/// `get_backlog_tags` / `get_message_tags` 把它们序列化为可交给
-/// `tag` 标签逐条执行的标签字符串，从而重现该页文本。
+/// `get_backlog_tags` / `get_message_tags` 把它们序列化为脚本可解析的标签
+/// 令牌串，从而重现该页文本。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BacklogTag {
-    /// 剧情文本段落。再现时以 `[print data="…"]` 执行（print 标签用于
-    /// 把字符串显示为剧情文本，正是再现场景所需）。
+    /// 剧情文本段落。再现为 `print,data,…`。
     Text(String),
-    /// 换行，再现为 `[rt]`。
+    /// 换行，再现为 `rt`。
     LineBreak,
-    /// 字体设置，再现为 `[font k="v" …]`（参数表原样保留）。
+    /// 字体设置，再现为 `font,key,value,…`（参数表原样保留）。
     Font(HashMap<String, String>),
-    /// 注音开始，再现为 `[ruby text="…"]`。
+    /// 注音开始，再现为 `ruby,text,…`。
     RubyStart(String),
-    /// 注音结束，再现为 `[/ruby]`。
+    /// 注音结束，再现为 `/ruby`。
     RubyEnd,
 }
 
 impl BacklogTag {
-    /// 序列化为可交给 `tag` 标签执行的标签字符串。
+    /// 序列化为脚本可解析的标签令牌串。
     pub fn to_tag_string(&self) -> String {
         match self {
-            BacklogTag::Text(t) => format!("[print data=\"{}\"]", escape_attr(t)),
-            BacklogTag::LineBreak => "[rt]".to_string(),
-            BacklogTag::Font(params) => tag_with_params("font", params),
-            BacklogTag::RubyStart(t) => format!("[ruby text=\"{}\"]", escape_attr(t)),
-            BacklogTag::RubyEnd => "[/ruby]".to_string(),
+            BacklogTag::Text(t) => format!("print,data,{t}"),
+            BacklogTag::LineBreak => "rt".to_string(),
+            BacklogTag::Font(params) => tag_tokens("font", params),
+            BacklogTag::RubyStart(t) => format!("ruby,text,{t}"),
+            BacklogTag::RubyEnd => "/ruby".to_string(),
         }
     }
 }
@@ -71,7 +70,7 @@ impl BacklogTag {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BacklogPage {
     /// 页首字体快照（页开始时当前字体的 raw 参数表）。
-    /// `get_backlog_tags` 的 allfont=1 时作为开头的 `[font …]` 输出；
+    /// `get_backlog_tags` 的 allfont=1 时作为开头的 `font,key,value,…` 输出；
     /// `backlog includefont=0` 时不存（为 None）。
     pub page_font: Option<HashMap<String, String>>,
     /// 页内按发生顺序记录的再现标签序列。
@@ -99,7 +98,7 @@ impl BacklogPage {
 
     /// 再现该页所需的标签字符串序列。
     ///
-    /// `allfont=true` 时在开头附上页首字体的 `[font …]` 标签
+    /// `allfont=true` 时在开头附上页首字体的 `font,key,value,…` 标签
     /// （对应 get_backlog_tags 的 allfont=1；页首字体缺失时不附）。
     pub fn reproduction_tags(&self, allfont: bool) -> Vec<String> {
         let mut out = Vec::with_capacity(self.tags.len() + 1);
@@ -107,7 +106,7 @@ impl BacklogPage {
             && let Some(f) = &self.page_font
             && !f.is_empty()
         {
-            out.push(tag_with_params("font", f));
+            out.push(tag_tokens("font", f));
         }
         out.extend(self.tags.iter().map(BacklogTag::to_tag_string));
         out
@@ -229,25 +228,48 @@ mod tests {
     fn tag_serialization_matches_document_forms() {
         assert_eq!(
             BacklogTag::Text("こんにちは".into()).to_tag_string(),
-            "[print data=\"こんにちは\"]"
+            "print,data,こんにちは"
         );
-        assert_eq!(BacklogTag::LineBreak.to_tag_string(), "[rt]");
+        assert_eq!(BacklogTag::LineBreak.to_tag_string(), "rt");
         assert_eq!(
             BacklogTag::RubyStart("カピバラ".into()).to_tag_string(),
-            "[ruby text=\"カピバラ\"]"
+            "ruby,text,カピバラ"
         );
-        assert_eq!(BacklogTag::RubyEnd.to_tag_string(), "[/ruby]");
+        assert_eq!(BacklogTag::RubyEnd.to_tag_string(), "/ruby");
         // font 参数按键排序，输出确定
         let font = BacklogTag::Font(HashMap::from([
             ("size".to_string(), "40".to_string()),
             ("color".to_string(), "FFFFFF".to_string()),
         ]));
-        assert_eq!(font.to_tag_string(), "[font color=\"FFFFFF\" size=\"40\"]");
-        // 引号与反斜杠转义
+        assert_eq!(font.to_tag_string(), "font,color,FFFFFF,size,40");
+        // 值按原样输出：脚本用 explode 切分，不能加引号或转义
         assert_eq!(
             BacklogTag::Text("a\"b\\c".into()).to_tag_string(),
-            "[print data=\"a\\\"b\\\\c\"]"
+            "print,data,a\"b\\c"
         );
+    }
+
+    /// 脚本按 `explode(",", …)` 再两两取值解析字体参数，标签串必须以
+    /// `font,` 开头并成对给出键值（游戏侧 `a:sub(1,5) == "font,"`）。
+    #[test]
+    fn font_tokens_are_paired_for_script_explode() {
+        let page = BacklogPage {
+            page_font: Some(HashMap::from([
+                ("size".to_string(), "40".to_string()),
+                ("spacebottom".to_string(), "0".to_string()),
+            ])),
+            tags: Vec::new(),
+        };
+        let tag = page.reproduction_tags(true).remove(0);
+        let tokens: Vec<&str> = tag.split(',').collect();
+        assert_eq!(tokens[0], "font");
+        assert_eq!(tokens.len() % 2, 1, "标签名加成对的键值: {tag}");
+        let mut params = HashMap::new();
+        for pair in tokens[1..].chunks(2) {
+            params.insert(pair[0], pair[1]);
+        }
+        assert_eq!(params.get("size"), Some(&"40"));
+        assert_eq!(params.get("spacebottom"), Some(&"0"));
     }
 
     #[test]
@@ -317,11 +339,11 @@ mod tests {
         };
         assert_eq!(
             page.reproduction_tags(false),
-            vec!["[print data=\"あい\"]", "[rt]", "[print data=\"うえ\"]"]
+            vec!["print,data,あい", "rt", "print,data,うえ"]
         );
         assert_eq!(
             page.reproduction_tags(true)[0],
-            "[font size=\"40\"]",
+            "font,size,40",
             "allfont=1 应附页首 font 标签"
         );
         assert_eq!(page.plain_text(), "あい\nうえ");

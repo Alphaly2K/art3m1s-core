@@ -10,8 +10,9 @@ use std::collections::{HashMap, HashSet};
 impl CoreRuntime {
     pub fn feed_mouse(&self, x: i32, y: i32) {
         let mut s = self.input.lock().unwrap();
-        s.mouse_x = x;
-        s.mouse_y = y;
+        // 宿主把游戏自己的 `[mouse]` warp 回投成指针事件时不能覆盖脚本刚设的
+        // 位置，否则追尾动画每步都退回起点。
+        s.host_pointer(x, y);
     }
 
     pub fn feed_click(&self) {
@@ -44,6 +45,18 @@ impl CoreRuntime {
     pub fn feed_touch(&self, id: u32, phase: u8, x: i32, y: i32) {
         let mut s = self.input.lock().unwrap();
         s.feed_touch(id, phase, x, y);
+    }
+
+    /// 宿主滚轮入口：`delta_y` 以行（detent）为单位，正值=向上；
+    /// 快照层把它换算成 136/137 的按下与抬起边沿。
+    pub fn feed_wheel(&self, delta_y: f64) {
+        let mut s = self.input.lock().unwrap();
+        s.feed_wheel(delta_y);
+    }
+
+    /// 脚本自身的 `[mouse] left=/top=` 请求只给了单轴时，只改该轴。
+    pub fn feed_mouse_axes(&self, x: Option<i32>, y: Option<i32>) {
+        self.input.lock().unwrap().set_mouse_point(x, y);
     }
 
     pub fn feed_key_down(&self, vk: u32) {

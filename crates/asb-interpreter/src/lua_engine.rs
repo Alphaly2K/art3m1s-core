@@ -91,6 +91,13 @@ pub trait EngineCallbacks: Send + Sync {
     /// 获取鼠标位置
     fn get_mouse_point(&self) -> (i32, i32);
 
+    /// `[mouse] left=/top=` 移动指针后立即生效的位置。
+    ///
+    /// 原版引擎在当前进程内同步移动游标，脚本紧接着调 `getMousePoint()`
+    /// 读到的就是新位置。宿主只能在下一次指针事件里回投真实位置，因此
+    /// 由实现方在这里同步写回输入快照。缺省忽略该请求。
+    fn set_mouse_point(&self, _x: Option<i32>, _y: Option<i32>) {}
+
     /// 获取触摸点数量
     fn get_touch_count(&self) -> u32;
 
@@ -478,6 +485,10 @@ pub struct EngineContext {
 /// 文件读取器：给定虚拟路径返回原始字节。与
 /// [`ScriptFileLoader`](crate::event::ScriptFileLoader) 同型，但用 `Arc` 以便在
 /// 解释器与 [`EngineContext`] 之间共享同一个加载器。
+///
+/// 读取器用 [`Error::is_not_found`](crate::Error::is_not_found) 表达“目标不存在”，
+/// 与可续行 IO 的 include 语义一致：这类缺失由 `e:include` 静默跳过，其他读取
+/// 错误仍是致命错误。
 pub type FileReader = Arc<dyn Fn(&str) -> crate::error::Result<Vec<u8>> + Send + Sync>;
 
 pub(crate) const MESSAGE_LAYER_STATE_PREAPPLIED: &str = "__art3m1s_message_layer_state_preapplied";
@@ -668,6 +679,18 @@ impl UserData for EngineApi {
                 // 移除数字键 1 (tag name)
                 params.remove("1");
                 let mut ctx = this.ctx.lock().unwrap();
+                // [mouse] 在原版引擎里同步移动游标，而同一条 Lua 指令后面常常立刻
+                // 用 e:getMousePoint() 读回刚请求的位置（光标追尾动画就是这么写的：
+                // 读当前点、加固定步长、再发 [mouse]）。入队后要等事件管线排到才
+                // 生效，读回仍是旧点，十步全部从同一起点算，指针只能走完十分之一。
+                // 因此在入队前就把位置写入输入快照。
+                if tag_name == "mouse" {
+                    let left = params.get("left").and_then(|v| v.parse::<i32>().ok());
+                    let top = params.get("top").and_then(|v| v.parse::<i32>().ok());
+                    if left.is_some() || top.is_some() {
+                        ctx.callbacks.set_mouse_point(left, top);
+                    }
+                }
                 ctx.callbacks.enqueue_tag(tag_name.clone(), params.clone());
 
                 // var 标签不产出事件，且脚本常在同一 Lua 函数内紧接着用 e:var 读回
@@ -903,8 +926,17 @@ impl UserData for EngineApi {
                 return Ok(());
             };
 
-            let bytes = reader(&path)
-                .map_err(|e| mlua::Error::external(format!("include 读取 {path} 失败: {e}")))?;
+            let bytes = match reader(&path) {
+                Ok(bytes) => bytes,
+                // 与 io_continuation.luau 的 include 保持一致：目标不存在时静默
+                // 跳过，脚本继续执行；真正的读取失败仍然抛给脚本。
+                Err(error) if error.is_not_found() => return Ok(()),
+                Err(error) => {
+                    return Err(mlua::Error::external(format!(
+                        "include 读取 {path} 失败: {error}"
+                    )));
+                }
+            };
 
             // lua.load 接受 &[u8]，文本源码与 luac 字节码均可。
             lua.load(&bytes[..])
@@ -1852,6 +1884,104 @@ mod tests {
         }
     }
 
+    /// `[mouse]` 移动光标后，同一条 Lua 指令里再读 `getMousePoint()` 必须
+    /// 拿到新位置：脚本的追尾动画靠 `m.x + (目标 - m.x) / 10` 逐步逼近按钮，
+    /// 若读回的是旧点，十步都从同一起点走，指针只会挪出十分之一的距离。
+    #[test]
+    fn mouse_tag_updates_the_point_that_get_mouse_point_returns() {
+        #[derive(Clone, Default)]
+        struct CursorProbe {
+            point: Arc<Mutex<(i32, i32)>>,
+        }
+
+        impl EngineCallbacks for CursorProbe {
+            fn debug(&self, _level: i32, _data: &str, _raw: bool) {}
+            fn enqueue_tag(&self, _tag: String, _params: HashMap<String, String>) {}
+            fn set_event_handler(&self, _handlers: HashMap<String, String>) {}
+            fn get_script_status(&self) -> u8 {
+                0
+            }
+            fn is_key_down(&self, _key_id: u32) -> bool {
+                false
+            }
+            fn is_key_down_edge(&self, _key_id: u32) -> bool {
+                false
+            }
+            fn is_key_up_edge(&self, _key_id: u32) -> bool {
+                false
+            }
+            fn is_decide(&self) -> bool {
+                false
+            }
+            fn get_mouse_point(&self) -> (i32, i32) {
+                *self.point.lock().unwrap()
+            }
+            fn set_mouse_point(&self, x: Option<i32>, y: Option<i32>) {
+                let mut point = self.point.lock().unwrap();
+                if let Some(x) = x {
+                    point.0 = x;
+                }
+                if let Some(y) = y {
+                    point.1 = y;
+                }
+            }
+            fn get_touch_count(&self) -> u32 {
+                0
+            }
+            fn get_touch_point(&self, _index: u32) -> (i32, i32) {
+                (0, 0)
+            }
+            fn is_file_exists(&self, _path: &str) -> bool {
+                false
+            }
+            fn file_operation(&self, _command: &str, _params: HashMap<String, String>) {}
+            fn include(&self, _path: &str) {}
+            fn override_key(&self, _from: u32, _to: u32) {}
+            fn set_flick_sensitivity(&self, _sensitivity: f64) {}
+            fn get_script_block(&self) -> HashMap<String, String> {
+                HashMap::new()
+            }
+            fn get_script_stack(&self) -> Vec<HashMap<String, String>> {
+                Vec::new()
+            }
+            fn get_script_wait_reason(&self) -> u8 {
+                0
+            }
+        }
+
+        let lua = Lua::new();
+        init_lua_engine_api(
+            &lua,
+            Arc::new(Mutex::new(EngineContext::new(Box::new(CursorProbe::default())))),
+        )
+        .unwrap();
+
+        // 与 adv.lua 的 mouse_autocursorlp 同形：先读点、再加偏移、然后发 [mouse]。
+        let (ax, ay, bx, by, px, py): (i32, i32, i32, i32, i32, i32) = lua
+            .load(
+                r#"
+                local function step(dx, dy)
+                    local m = __engine:getMousePoint()
+                    __engine:tag{"mouse", left=(m.x + dx), top=(m.y + dy)}
+                    return m.x, m.y
+                end
+                local ax, ay = step(40, 30)
+                local bx, by = step(40, 30)
+                local p = __engine:getMousePoint()
+                return ax, ay, bx, by, p.x, p.y
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((ax, ay), (0, 0));
+        assert_eq!(
+            (bx, by),
+            (40, 30),
+            "[mouse] must take effect before the next getMousePoint"
+        );
+        assert_eq!((px, py), (80, 60));
+    }
+
     /// overrideKey 绑定必须区分「省略」与「显式 0」：key 省略=全键，
     /// status 省略=取消覆盖（docs/lua/engine/overrideKey.txt）。
     #[test]
@@ -2124,6 +2254,54 @@ mod tests {
             .unwrap();
 
         assert_eq!((first, last), (0.1, 1.0));
+    }
+
+    #[test]
+    fn missing_include_target_is_skipped() {
+        let lua = Lua::new();
+        let mut engine_ctx = EngineContext::new(Box::new(EmoteProbe::default()));
+        engine_ctx.file_reader = Some(Arc::new(|path| {
+            Err(crate::Error::IoError(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("not found: {path}"),
+            )))
+        }));
+        init_lua_engine_api(&lua, Arc::new(Mutex::new(engine_ctx))).unwrap();
+
+        lua.load(
+            r#"
+            __engine:include("system/missing.lua")
+            continued = true
+            "#,
+        )
+        .exec()
+        .unwrap();
+
+        let continued: bool = lua.globals().get("continued").unwrap();
+        assert!(continued);
+    }
+
+    #[test]
+    fn include_read_failure_still_raises() {
+        let lua = Lua::new();
+        let mut engine_ctx = EngineContext::new(Box::new(EmoteProbe::default()));
+        engine_ctx.file_reader = Some(Arc::new(|_| {
+            Err(crate::Error::IoError(std::io::Error::other(
+                "device failure",
+            )))
+        }));
+        init_lua_engine_api(&lua, Arc::new(Mutex::new(engine_ctx))).unwrap();
+
+        let error = lua
+            .load(r#"__engine:include("system/broken.lua")"#)
+            .exec()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("include 读取 system/broken.lua 失败"),
+            "{error}"
+        );
     }
 
     #[test]

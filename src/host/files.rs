@@ -167,7 +167,7 @@ impl HostResources {
     pub fn read_file(&self, path: &str) -> Result<Vec<u8>, String> {
         let size = self
             .query_size(path)?
-            .ok_or_else(|| format!("not found: {path}"))?;
+            .ok_or_else(|| missing_resource(path))?;
         let size = usize::try_from(size).map_err(|_| format!("resource too large: {path}"))?;
         let mut output = Vec::new();
         output
@@ -274,7 +274,7 @@ impl HostResources {
             return Err("file host is not mounted".to_string());
         }
         self.query_size(path)?
-            .ok_or_else(|| format!("not found: {path}"))?;
+            .ok_or_else(|| missing_resource(path))?;
         Ok(Arc::new(HostFileSource {
             path: path.to_string(),
             resources: self.clone(),
@@ -284,6 +284,31 @@ impl HostResources {
 
 pub(crate) fn default_resources() -> &'static HostResources {
     DEFAULT_RESOURCES.get_or_init(HostResources::new)
+}
+
+/// 缺失资源的错误前缀。`read_file` 与 `open_media_source` 用这个固定消息
+/// 表达“路径不存在”，调用方据此把缺失与真正的读取故障区分开。
+const RESOURCE_NOT_FOUND_PREFIX: &str = "not found: ";
+
+/// Host 读取错误是否表示资源不存在，而不是读取或解码故障。
+pub fn is_missing_resource(message: &str) -> bool {
+    message.starts_with(RESOURCE_NOT_FOUND_PREFIX)
+}
+
+pub(crate) fn missing_resource(path: &str) -> String {
+    format!("{RESOURCE_NOT_FOUND_PREFIX}{path}")
+}
+
+/// 把 Host 文件错误转成解释器错误，保留“资源不存在”的语义。
+///
+/// `e:include` 等位置依赖这一区分：只有 `NotFound` 会被当作可跳过的缺失。
+pub fn interpreter_file_error(message: String) -> asb_interpreter::Error {
+    let error = if is_missing_resource(&message) {
+        std::io::Error::new(std::io::ErrorKind::NotFound, message)
+    } else {
+        std::io::Error::other(message)
+    };
+    asb_interpreter::Error::IoError(error)
 }
 
 fn empty_files() -> HostFiles {
@@ -600,7 +625,7 @@ fn read_range_with(
     if let Some(source) = files.index.get(&key).cloned() {
         return read_source(files, source, offset, output);
     }
-    Err(format!("not found: {path}"))
+    Err(missing_resource(path))
 }
 
 /// A decoder-facing random-access source over the currently mounted file host.
@@ -613,7 +638,7 @@ impl MediaSource for HostFileSource {
     fn len(&self) -> Result<u64, String> {
         self.resources
             .query_size(&self.path)?
-            .ok_or_else(|| format!("not found: {}", self.path))
+            .ok_or_else(|| missing_resource(&self.path))
     }
 
     fn read_at(&self, offset: u64, output: &mut [u8]) -> Result<usize, String> {
